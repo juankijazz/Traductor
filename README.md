@@ -5,7 +5,7 @@ Traduce libros completos al español (inglés → español y francés → españ
 - Formatos de entrada: EPUB, PDF (con texto), DOCX, TXT, HTML y MD.
 - Formatos de salida: **el mismo formato del original, conservando la maquetación** (imágenes, gráficos, estilos, tablas, párrafos, cursivas, enlaces), o reconstruido como EPUB, Word, PDF, TXT o HTML.
   - EPUB, DOCX y HTML: se edita el propio archivo, solo cambia el texto.
-  - PDF: el texto traducido se coloca sobre cada párrafo y se conservan imágenes y gráficos. El texto original sigue debajo del blanco (se puede seleccionar), y el texto dentro de imágenes no se traduce. Sobre fondos de color puede verse el rectángulo blanco.
+  - PDF: se borra el texto original de la página (no se tapa con blanco) y se escribe la traducción en su sitio, con el mismo color. Se conservan imágenes, gráficos y fondos. Límites: el texto dentro de imágenes no se traduce, la tipografía es Times, y en páginas escaneadas con capa OCR o con texto girado se usa un rectángulo blanco como alternativa.
 - Vista del original y la traducción lado a lado, con edición, capítulos a elegir, glosario, estilo (fiel, literario, sencillo) y español de España o de Latinoamérica.
 - Contador de **tokens por segundo** en vivo y medio, para comparar modelos.
 - El avance se guarda en el navegador, así que puedes pausar y seguir.
