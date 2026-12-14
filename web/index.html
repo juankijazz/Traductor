@@ -570,13 +570,13 @@ async function rebuildDocx(){
 }
 
 /* --- PDF: se leen párrafos con su posición --- */
-function pdfParas(its){
+function pdfParas(its,fi){
   const A=[];let dropped=0;
   for(const i of its){
     if(!('str' in i)||!i.str)continue;
     const t=i.transform,sz=Math.hypot(t[0],t[1])||i.height||10;
     if(sz<1||Math.abs(t[1])>0.2*sz){dropped++;continue}
-    A.push({s:i.str,x:t[4],y:t[5],w:i.width,sz});
+    A.push({s:i.str,x:t[4],y:t[5],w:i.width,sz,f:fi?fi(i.fontName):null});
   }
   A.sort((a,b)=>b.y-a.y||a.x-b.x);
   const lines=[];
@@ -589,10 +589,11 @@ function pdfParas(its){
     L.it.sort((a,b)=>a.x-b.x);
     let cur=null;
     for(const a of L.it){
+      const nl=a.s.trim().length,fb=a.f&&a.f.b?nl:0,fit=a.f&&a.f.i?nl:0;
       if(cur&&a.x-cur.x1<=2.2*L.sz){
-        const gap=a.x-cur.x1;
+        const gap=a.x-cur.x1;cur.n+=nl;cur.bc+=fb;cur.ic+=fit;
         cur.text+=(gap>0.12*L.sz&&!/\s$/.test(cur.text)&&!/^\s/.test(a.s)?' ':'')+a.s;cur.x1=Math.max(cur.x1,a.x+a.w);
-      }else{cur={x0:a.x,x1:a.x+a.w,y:L.y,sz:L.sz,text:a.s};segs.push(cur)}
+      }else{cur={x0:a.x,x1:a.x+a.w,y:L.y,sz:L.sz,text:a.s,n:nl,bc:fb,ic:fit};segs.push(cur)}
     }
   }
   segs.forEach(s=>s.text=s.text.replace(/\s+/g,' ').trim());
@@ -604,7 +605,8 @@ function pdfParas(its){
     for(const P of open){
       const gap=P.lastY-g.y;
       if(gap<0.5*g.sz||gap>1.85*Math.max(P.sz,g.sz))continue;
-      if(Math.abs(P.sz-g.sz)>0.18*P.sz+0.5)continue;
+      if(Math.abs(P.sz-g.sz)>0.07*P.sz+0.3)continue;
+      if(P.bold!==(g.n>0&&g.bc>0.6*g.n))continue;
       if(!(g.x0<P.x1&&g.x1>P.left))continue;
       if(Math.abs(g.x0-P.left)>3.2*g.sz)continue;
       if(P.lastW<0.72*P.maxW&&/[.!?:;”"»…)]$/.test(P.lastText))continue;
@@ -614,15 +616,17 @@ function pdfParas(its){
     if(best){
       const P=best;
       P.text=/[A-Za-zÀ-ÿ]-$/.test(P.text)&&/^[a-zà-ÿ]/.test(g.text)?P.text.slice(0,-1)+g.text:P.text+' '+g.text;
-      P.lines++;P.lastY=g.y;P.left=Math.min(P.left,g.x0);P.x1=Math.max(P.x1,g.x1);P.maxW=Math.max(P.maxW,g.x1-g.x0);P.lastW=g.x1-g.x0;P.lastText=g.text;P.bottom=g.y-0.22*g.sz;P.szs.push(g.sz);
-    }else open.push({left:g.x0,x1:g.x1,top:g.y+0.78*g.sz,bottom:g.y-0.22*g.sz,sz:g.sz,szs:[g.sz],lines:1,firstY:g.y,lastY:g.y,text:g.text,maxW:g.x1-g.x0,lastW:g.x1-g.x0,lastText:g.text,single:{x0:g.x0,x1:g.x1}});
+      P.n+=g.n;P.bc+=g.bc;P.ic+=g.ic;P.lc.push([g.x0,g.x1]);P.lines++;P.lastY=g.y;P.left=Math.min(P.left,g.x0);P.x1=Math.max(P.x1,g.x1);P.maxW=Math.max(P.maxW,g.x1-g.x0);P.lastW=g.x1-g.x0;P.lastText=g.text;P.bottom=g.y-0.22*g.sz;P.szs.push(g.sz);
+    }else open.push({left:g.x0,x1:g.x1,top:g.y+0.78*g.sz,bottom:g.y-0.22*g.sz,sz:g.sz,szs:[g.sz],lines:1,firstY:g.y,lastY:g.y,text:g.text,maxW:g.x1-g.x0,lastW:g.x1-g.x0,lastText:g.text,bold:g.n>0&&g.bc>0.6*g.n,single:{x0:g.x0,x1:g.x1},n:g.n,bc:g.bc,ic:g.ic,lc:[[g.x0,g.x1]]});
   }
   done.push(...open);
   const res=done.sort((a,b)=>b.top-a.top||a.left-b.left).map(P=>({
     x0:+P.left.toFixed(2),x1:+P.x1.toFixed(2),top:+P.top.toFixed(2),bottom:+P.bottom.toFixed(2),
     size:+(P.szs.reduce((a,b)=>a+b,0)/P.szs.length).toFixed(2),
     lh:+(P.lines>1?(P.firstY-P.lastY)/(P.lines-1):P.sz*1.2).toFixed(2),lines:P.lines,
-    one:P.lines===1?[+P.single.x0.toFixed(2),+P.single.x1.toFixed(2)]:null,text:P.text
+    one:P.lines===1?[+P.single.x0.toFixed(2),+P.single.x1.toFixed(2)]:null,text:P.text,
+    b:P.n&&P.bc>0.6*P.n?1:0,i:P.n&&P.ic>0.6*P.n?1:0,
+    c:P.lines>1&&P.lc.every(l=>Math.abs((l[0]+l[1])/2-(P.lc[0][0]+P.lc[0][1])/2)<3)&&P.lc.some(l=>Math.abs(l[0]-P.lc[0][0])>6)?1:0
   }));
   res.dropped=dropped;return res;
 }
@@ -649,9 +653,14 @@ async function readPdf(buf){
   const cv=document.createElement('canvas'),geo=[],items=[],dirty=[];let chars=0,nid=0;
   for(let pn=1;pn<=doc.numPages;pn++){
     const page=await doc.getPage(pn),tc=await page.getTextContent(),pw=page.view[2]-page.view[0];
-    const pp=pdfParas(tc.items);if(pp.dropped)dirty.push(pn-1);
     let cx=null;
-    if(pp.length&&!(page.rotate%360)){try{const vp=page.getViewport({scale:1});cv.width=Math.ceil(vp.width);cv.height=Math.ceil(vp.height);cx=cv.getContext('2d',{willReadFrequently:true});await page.render({canvasContext:cx,viewport:vp}).promise}catch(e){cx=null}}
+    if(tc.items.length&&!(page.rotate%360)){try{const vp=page.getViewport({scale:1});cv.width=Math.ceil(vp.width);cv.height=Math.ceil(vp.height);cx=cv.getContext('2d',{willReadFrequently:true});await page.render({canvasContext:cx,viewport:vp}).promise}catch(e){cx=null}}
+    const fc=new Map(),fi=name=>{
+      if(fc.has(name))return fc.get(name);
+      let r={};try{const f=page.commonObjs.has(name)?page.commonObjs.get(name):null,nm=String(f&&f.name||'');r={b:/bold|black|heavy|demi/i.test(nm)||!!(f&&f.bold),i:/italic|oblique/i.test(nm)||!!(f&&f.italic)}}catch(e){}
+      fc.set(name,r);return r;
+    };
+    const pp=pdfParas(tc.items,fi);if(pp.dropped)dirty.push(pn-1);
     for(const g of pp){
       g.p=pn-1;g.pw=+pw.toFixed(1);g.id=null;
       if(cx){try{const c=sampleColor(cx,g,page.view);if(c)g.col=c}catch(e){}}
@@ -740,21 +749,38 @@ async function rebuildPdf(){
   await loadScript(LIB.pdflib);
   const {PDFDocument,StandardFonts,rgb}=PDFLib;
   const pdf=await PDFDocument.load(book.orig.slice(0),{ignoreEncryption:true});
-  const font=await pdf.embedFont(StandardFonts.TimesRoman),cs=new Set(font.getCharacterSet());
+  const FN={r:await pdf.embedFont(StandardFonts.TimesRoman),b:await pdf.embedFont(StandardFonts.TimesRomanBold),i:await pdf.embedFont(StandardFonts.TimesRomanItalic),bi:await pdf.embedFont(StandardFonts.TimesRomanBoldItalic)};
+  const cs=new Set(FN.r.getCharacterSet());
   const pages=pdf.getPages(),om=outMap(),dirty=new Set(book.dirty||[]);
   const mode=pages.map((pg,i)=>{
     if(dirty.has(i))return 'box';
     try{const r=stripPageText(pdf,pg);return r.removed&&!r.invisible?'strip':'box'}catch(e){return 'box'}
   });
+  const byPage=new Map();
+  book.geo.forEach(g=>{if(!byPage.has(g.p))byPage.set(g.p,[]);byPage.get(g.p).push(g)});
+  let figs=[];try{if(book.fmt==='pdf')figs=await getFigs()}catch(e){console.warn(e)}
+  const figsBy=new Map();figs.forEach(f=>{if(!figsBy.has(f.p))figsBy.set(f.p,[]);figsBy.get(f.p).push(f)});
   const jobs=[];
   book.geo.forEach(g=>{
     const m=mode[g.p],o=g.id!=null?om[g.id]:null;
     if(!o&&m==='box')return;
     const raw=o?plain(o):g.text;
-    const txt=[...raw.replace(/ /g,' ').replace(/[‐‑]/g,'-')].filter(ch=>ch===' '||cs.has(ch.codePointAt(0))).join('').replace(/\s+/g,' ').trim();
+    const txt=[...raw.replace(/\u00a0/g,' ').replace(/[\u2010\u2011]/g,'-')].filter(ch=>ch===' '||cs.has(ch.codePointAt(0))).join('').replace(/\s+/g,' ').trim();
     if(!txt)return;
-    const center=!!g.one&&Math.abs((g.one[0]+g.one[1])/2-g.pw/2)<0.03*g.pw,wide=g.one&&(center||g.x1>0.6*g.pw),ex0=center?36:g.x0,ex1=wide?g.pw-36:g.x1;
-    const width=Math.max(g.x1-g.x0,ex1-ex0),wrap=sz=>{
+    const font=FN[g.b&&g.i?'bi':g.b?'b':g.i?'i':'r'];
+    const center=!!g.one&&Math.abs((g.one[0]+g.one[1])/2-g.pw/2)<0.03*g.pw;
+    const others=byPage.get(g.p).filter(o2=>o2!==g);
+    const rightFree=g.one&&!others.some(o2=>o2.x0>=g.x1-1&&o2.top>g.bottom&&o2.bottom<g.top);
+    const wide=g.one&&(center||rightFree),ex0=center?36:g.x0,ex1=wide?Math.max(g.x1,g.pw-36):g.x1;
+    const width=Math.max(g.x1-g.x0,ex1-ex0);
+    // espacio libre debajo hasta el siguiente texto o gráfico que se solape
+    let limit=18;
+    const hov=(a0,a1)=>a0<Math.max(g.x1,ex1)&&a1>Math.min(g.x0,ex0);
+    for(const o2 of others){if(o2.top<=g.bottom+0.3*g.size&&hov(o2.x0,o2.x1))limit=Math.max(limit,o2.top+1)}
+    for(const f of figsBy.get(g.p)||[]){if(f.top<=g.bottom+0.3*g.size&&hov(f.fx0,f.fx1))limit=Math.max(limit,f.top+1)}
+    const boxH0=g.top-g.bottom,free=Math.max(boxH0,g.top-limit),lh0=g.lines>1?g.lh:g.size*1.2;
+    const availH=g.one?free:Math.max(boxH0,Math.min(free,boxH0+lh0));
+    const wrap=sz=>{
       const out=[];let line='';
       for(const w of txt.split(' ')){
         const t=line?line+' '+w:w;
@@ -762,14 +788,14 @@ async function rebuildPdf(){
       }
       if(line)out.push(line);return out;
     };
-    const boxH=g.top-g.bottom,min=Math.max(5,g.size*0.6);
+    const min=Math.max(4.5,g.size*0.5);
     let size=g.size,lines,lh;
     for(;;){
       lines=wrap(size);lh=g.lines>1?g.lh*(size/g.size):size*1.2;
-      if(lines.length*lh<=boxH+0.4*lh||size<=min)break;
+      if(lines.length*lh<=availH+0.2*lh||size<=min)break;
       size-=0.4;
     }
-    jobs.push({g,m,lines,lh,size,center,ex0,ex1,need:Math.max(boxH,lines.length*lh)});
+    jobs.push({g,m,font,lines,lh,size,center,ex0,ex1,need:Math.min(Math.max(g.top-g.bottom,lines.length*lh),Math.max(availH,g.top-g.bottom))});
   });
   for(const j of jobs){
     if(j.m!=='box')continue;
@@ -779,10 +805,11 @@ async function rebuildPdf(){
     pg.drawRectangle({x:x0-1.5,y:j.g.top-j.need-1.5,width:x1-x0+3,height:j.need+3,color:rgb(1,1,1),borderWidth:0});
   }
   for(const j of jobs){
-    const pg=pages[j.g.p];
+    const pg=pages[j.g.p],g=j.g;
     j.lines.forEach((l,i)=>{
-      const w=font.widthOfTextAtSize(l,j.size);
-      pg.drawText(l,{x:j.center?j.g.pw/2-w/2:j.g.x0,y:j.g.top-j.size*0.8-i*j.lh,size:j.size,font,color:j.g.col?rgb(j.g.col[0]/255,j.g.col[1]/255,j.g.col[2]/255):rgb(0.05,0.05,0.05)});
+      const w=j.font.widthOfTextAtSize(l,j.size);
+      const x=j.center?g.pw/2-w/2:(g.c?(g.x0+g.x1)/2-w/2:g.x0);
+      pg.drawText(l,{x,y:g.top-j.size*0.8-i*j.lh,size:j.size,font:j.font,color:g.col?rgb(g.col[0]/255,g.col[1]/255,g.col[2]/255):rgb(0.05,0.05,0.05)});
     });
   }
   return new Blob([await pdf.save()],{type:'application/pdf'});
@@ -1134,7 +1161,7 @@ function outChapters(){
     const ps=[],pos=[];
     for(const k of c.chunks){
       const arr=k.out?paras(k.out):k.src;
-      arr.forEach((t,i)=>{ps.push(plain(t));const g=gm&&k.ids&&gm.get(k.ids[i]);pos.push(g?{p:g.p,top:g.top}:null)});
+      arr.forEach((t,i)=>{ps.push(plain(t));const g=gm&&k.ids&&gm.get(k.ids[i]);pos.push(g?{p:g.p,top:g.top,g}:null)});
     }
     let title=c.title,pp=ps,pz=pos;
     if(c.headFirst&&ps.length>1){title=ps[0].slice(0,120);pp=ps.slice(1);pz=pos.slice(1)}
@@ -1177,7 +1204,7 @@ async function getFigs(){
         const px=cx.getImageData(r.x,r.y,r.w,r.h).data,hist=new Map();let n=0;
         for(let i=0;i<px.length;i+=16){const k=(px[i]>>4)<<8|(px[i+1]>>4)<<4|(px[i+2]>>4);hist.set(k,(hist.get(k)||0)+1);n++}
         if(Math.max(...hist.values())>0.93*n)return;
-        r.col=true;figs.push(r.cut={p:pn-1,top:+(page.view[3]-r.y/SC).toFixed(1),bottom:+(page.view[3]-(r.y+r.h)/SC).toFixed(1),wpt:r.w/SC,hpt:r.h/SC,wpx:r.w,hpx:r.h,_x:r.x,_y:r.y});
+        r.col=true;figs.push(r.cut={p:pn-1,top:+(page.view[3]-r.y/SC).toFixed(1),bottom:+(page.view[3]-(r.y+r.h)/SC).toFixed(1),wpt:r.w/SC,hpt:r.h/SC,wpx:r.w,hpx:r.h,fx0:+(r.x/SC+page.view[0]).toFixed(1),fx1:+((r.x+r.w)/SC+page.view[0]).toFixed(1),_x:r.x,_y:r.y});
       });
       // recortar ahora, mientras la página está pintada
       for(const f of figs.filter(f=>f.p===pn-1&&!f.data)){
@@ -1193,15 +1220,30 @@ async function getFigs(){
   figCache={for:book.orig,v:figs};
   return figs;
 }
+const isCenter=g=>g.c||(!!g.one&&Math.abs((g.one[0]+g.one[1])/2-g.pw/2)<0.03*g.pw);
+function bodySize(){
+  const m=new Map();let tot=0;
+  for(const g of book.geo||[]){if(g.id==null)continue;const k=Math.round(g.size*2)/2;m.set(k,(m.get(k)||0)+g.text.length);tot+=g.text.length}
+  let acc=0;for(const k of [...m.keys()].sort((a,b)=>a-b)){acc+=m.get(k);if(acc>=tot/2)return k}
+  return 11;
+}
 function chaptersWithFigs(figs){
+  const med=bodySize();
   return outChapters().map(c=>{
     const fs=(figs||[]).filter(f=>c.pages&&f.p>=c.pages[0]&&f.p<=c.pages[1]).sort((a,b)=>a.p-b.p||b.top-a.top),blocks=[];
     c.paras.forEach((t,i)=>{
       const ps=c.pos[i];
       while(fs.length&&ps&&(fs[0].p<ps.p||(fs[0].p===ps.p&&fs[0].top>=ps.top-1)))blocks.push({f:fs.shift()});
-      blocks.push({s:t});
+      blocks.push({s:t,g:ps&&ps.g});
     });
     fs.forEach(f=>blocks.push({f}));
+    blocks.forEach((b,i)=>{
+      const g=b.g;if(!g)return;
+      const near=!!(blocks[i-1]&&blocks[i-1].f)||!!(blocks[i+1]&&blocks[i+1].f);
+      b.c=isCenter(g);b.b=!!g.b;b.i=!!g.i;
+      if(g.size>=1.25*med&&g.text.length<140&&g.lines<=3)b.h=true;
+      else if(near&&(g.size<=0.95*med||g.i||b.c||/^(fig(ure|ura)?|table|tabla|chart|source|fuente|image|imagen|photo|foto|illustration|ilustraci[oó]n)\b/i.test(g.text)))b.cap=true;
+    });
     return {...c,blocks};
   });
 }
@@ -1211,10 +1253,10 @@ async function makeEpub(figs){
   const z=new JSZip(),chs=chaptersWithFigs(figs),imgs=[],uid='urn:uuid:'+(crypto.randomUUID?crypto.randomUUID():Date.now());
   z.file('mimetype','application/epub+zip',{compression:'STORE'});
   z.file('META-INF/container.xml','<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
-  const css='body{font-family:serif;line-height:1.5;margin:0 5%}h1{text-align:center;margin:2em 0 1.5em;font-size:1.5em}p{text-indent:1.3em;margin:0;text-align:justify}h1+p{text-indent:0}p.fig{text-indent:0;text-align:center;margin:1em 0}img{max-width:100%;height:auto}';
+  const css='body{font-family:serif;line-height:1.5;margin:0 5%}h1{text-align:center;margin:2em 0 1.5em;font-size:1.5em}p{text-indent:1.3em;margin:0;text-align:justify}h1+p{text-indent:0}p.fig{text-indent:0;text-align:center;margin:1em 0}p.cap{font-size:.85em;text-indent:0;text-align:center;margin:.2em 0 1em}p.c{text-indent:0;text-align:center}h2{font-size:1.2em;margin:1.2em 0 .6em}h2.c{text-align:center}img{max-width:100%;height:auto}';
   z.file('OEBPS/style.css',css);
   const page=(t,b)=>`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="es" xml:lang="es"><head><meta charset="UTF-8"/><title>${xesc(t)}</title><link rel="stylesheet" href="style.css"/></head><body>${b}</body></html>`;
-  chs.forEach((c,i)=>z.file(`OEBPS/c${i+1}.xhtml`,page(c.title,`<h1>${xesc(c.title)}</h1>`+c.blocks.map(b=>{if(b.s!==undefined)return `<p>${xesc(b.s)}</p>`;const n=imgs.length+1;imgs.push({n,f:b.f});return `<p class="fig"><img src="images/f${n}.${b.f.ext}" alt=""/></p>`}).join(''))));
+  chs.forEach((c,i)=>z.file(`OEBPS/c${i+1}.xhtml`,page(c.title,`<h1>${xesc(c.title)}</h1>`+c.blocks.map(b=>{if(b.s!==undefined){let t=xesc(b.s);if(!b.h){if(b.b)t=`<b>${t}</b>`;if(b.i)t=`<i>${t}</i>`}return b.h?`<h2${b.c?' class="c"':''}>${t}</h2>`:`<p${b.cap?' class="cap"':b.c?' class="c"':''}>${t}</p>`}const n=imgs.length+1;imgs.push({n,f:b.f});return `<p class="fig"><img src="images/f${n}.${b.f.ext}" alt=""/></p>`}).join(''))));
   imgs.forEach(m=>z.file(`OEBPS/images/f${m.n}.${m.f.ext}`,m.f.data));
   z.file('OEBPS/nav.xhtml',page('Índice',`<nav epub:type="toc" id="toc"><h1>Índice</h1><ol>${chs.map((c,i)=>`<li><a href="c${i+1}.xhtml">${xesc(c.title)}</a></li>`).join('')}</ol></nav>`));
   z.file('OEBPS/toc.ncx',`<?xml version="1.0" encoding="UTF-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="${uid}"/></head><docTitle><text>${xesc(book.title)}</text></docTitle><navMap>${chs.map((c,i)=>`<navPoint id="n${i+1}" playOrder="${i+1}"><navLabel><text>${xesc(c.title)}</text></navLabel><content src="c${i+1}.xhtml"/></navPoint>`).join('')}</navMap></ncx>`);
@@ -1231,7 +1273,7 @@ async function makeDocx(figs){
   if(book.author)body+=`<w:p><w:pPr><w:jc w:val="center"/></w:pPr>${run(book.author,'<w:sz w:val="32"/>')}</w:p>`;
   for(const c of chs){
     body+=`<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pageBreakBefore/></w:pPr>${run(c.title)}</w:p>`;
-    body+=c.blocks.map(b=>b.s!==undefined?`<w:p><w:pPr><w:ind w:firstLine="400"/><w:jc w:val="both"/></w:pPr>${run(b.s)}</w:p>`:pic(b.f)).join('');
+    body+=c.blocks.map(b=>b.s!==undefined?(b.h?`<w:p><w:pPr><w:keepNext/>${b.c?'<w:jc w:val="center"/>':''}<w:spacing w:before="240" w:after="120"/></w:pPr>${run(b.s,'<w:b/><w:sz w:val="28"/>')}</w:p>`:`<w:p><w:pPr>${b.cap||b.c?'<w:jc w:val="center"/>':'<w:ind w:firstLine="400"/><w:jc w:val="both"/>'}</w:pPr>${run(b.s,(b.b?'<w:b/>':'')+(b.i||b.cap?'<w:i/>':'')+(b.cap?'<w:sz w:val="20"/>':''))}</w:p>`):pic(b.f)).join('');
   }
   z.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
   z.file('_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
@@ -1264,8 +1306,13 @@ async function makePdf(figs){
         if(y+h>H-M){d.addPage();foot();d.setFont('times','normal');d.setFontSize(11);y=M}
         d.addImage('data:'+b.f.mime+';base64,'+b64(b.f.data),b.f.ext==='jpg'?'JPEG':'PNG',(W-w)/2,y,w,h);y+=h+8;continue;
       }
-      const p=b.s,ls=d.splitTextToSize(fix(p),W-2*M-14);
-      ls.forEach((l,i)=>{if(y>H-M){d.addPage();foot();d.setFont('times','normal');d.setFontSize(11);y=M}d.text(l,M+(i?0:14),y);y+=LH});
+      const p=b.s,sz=b.h?14:b.cap?9:11,ctr=b.h||b.cap||b.c;
+      d.setFont('times',b.h||b.b?(b.i?'bolditalic':'bold'):(b.i||b.cap?'italic':'normal'));d.setFontSize(sz);
+      const ls=d.splitTextToSize(fix(p),W-2*M-(ctr?0:14));
+      if(b.h)y+=6;
+      ls.forEach((l,i)=>{if(y>H-M){d.addPage();foot();d.setFont('times','normal');d.setFontSize(sz);y=M}
+        if(ctr)d.text(l,W/2,y,{align:'center'});else d.text(l,M+(i?0:14),y);y+=sz*1.4});
+      d.setFont('times','normal');d.setFontSize(11);
       y+=3;
     }
   }
@@ -1274,7 +1321,7 @@ async function makePdf(figs){
 function makeTxt(){return outChapters().map(c=>c.title.toUpperCase()+'\n\n'+c.paras.join('\n\n')).join('\n\n\n')}
 function makeHtml(figs){
   const chs=chaptersWithFigs(figs);
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(book.title)}</title><style>body{font:18px/1.65 Georgia,serif;max-width:38em;margin:3em auto;padding:0 1em;color:#1a1a1a}h1{text-align:center}h2{text-align:center;margin-top:3em}p{text-indent:1.3em;margin:0 0 .3em}</style></head><body><h1>${esc(book.title)}</h1>${book.author?`<p style="text-align:center;text-indent:0">${esc(book.author)}</p>`:''}${chs.map(c=>`<h2>${esc(c.title)}</h2>`+c.blocks.map(b=>b.s!==undefined?`<p>${esc(b.s)}</p>`:`<p style="text-indent:0;text-align:center"><img style="max-width:100%;height:auto" alt="" src="data:${b.f.mime};base64,${b64(b.f.data)}"></p>`).join('')).join('')}</body></html>`;
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(book.title)}</title><style>body{font:18px/1.65 Georgia,serif;max-width:38em;margin:3em auto;padding:0 1em;color:#1a1a1a}h1{text-align:center}h2{text-align:center;margin-top:3em}p{text-indent:1.3em;margin:0 0 .3em}</style></head><body><h1>${esc(book.title)}</h1>${book.author?`<p style="text-align:center;text-indent:0">${esc(book.author)}</p>`:''}${chs.map(c=>`<h2>${esc(c.title)}</h2>`+c.blocks.map(b=>b.s!==undefined?(b.h?`<h3${b.c?' style="text-align:center"':''}>${esc(b.s)}</h3>`:`<p${b.cap||b.c?` style="text-indent:0;text-align:center${b.cap?';font-size:.85em':''}"`:''}>${b.b?'<b>':''}${b.i?'<i>':''}${esc(b.s)}${b.i?'</i>':''}${b.b?'</b>':''}</p>`):`<p style="text-indent:0;text-align:center"><img style="max-width:100%;height:auto" alt="" src="data:${b.f.mime};base64,${b64(b.f.data)}"></p>`).join('')).join('')}</body></html>`;
 }
 function saveBlob(name,data){
   const bl=data instanceof Blob?data:new Blob([data],{type:'text/plain;charset=utf-8'});
