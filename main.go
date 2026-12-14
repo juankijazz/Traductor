@@ -3,7 +3,6 @@ package main
 import (
 	"embed"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -22,20 +21,30 @@ func isLocal(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]"
 }
 
-// Proxy only to local servers (LM Studio, Unsloth, Ollama...), avoiding CORS problems.
+// Cloud APIs the app may call (only these, only over HTTPS).
+var cloud = map[string]bool{
+	"api.anthropic.com":                 true,
+	"api.openai.com":                    true,
+	"generativelanguage.googleapis.com": true,
+}
+
+// Proxy only to local servers (LM Studio, Unsloth, Ollama...) and the three
+// cloud APIs above. It avoids CORS problems and streams the response.
 func proxy(w http.ResponseWriter, r *http.Request) {
 	t, err := url.Parse(r.URL.Query().Get("url"))
-	if err != nil || (t.Scheme != "http" && t.Scheme != "https") || !isLocal(t.Hostname()) {
-		http.Error(w, "solo se permiten servidores locales", 403)
+	if err != nil || (t.Scheme != "http" && t.Scheme != "https") ||
+		!(isLocal(t.Hostname()) || (t.Scheme == "https" && cloud[strings.ToLower(t.Hostname())])) {
+		http.Error(w, "destino no permitido", 403)
 		return
 	}
 	req, _ := http.NewRequestWithContext(r.Context(), r.Method, t.String(), r.Body)
-	for _, k := range []string{"Content-Type", "Authorization"} {
+	req.ContentLength = r.ContentLength
+	for _, k := range []string{"Content-Type", "Authorization", "X-Api-Key", "Anthropic-Version", "Anthropic-Dangerous-Direct-Browser-Access"} {
 		if v := r.Header.Get(k); v != "" {
 			req.Header.Set(k, v)
 		}
 	}
-	c := &http.Client{Timeout: 30 * time.Minute}
+	c := &http.Client{}
 	resp, err := c.Do(req)
 	if err != nil {
 		http.Error(w, err.Error(), 502)
@@ -43,8 +52,22 @@ func proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	fl, _ := w.(http.Flusher)
+	buf := make([]byte, 4096)
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			w.Write(buf[:n])
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func main() {
