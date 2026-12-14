@@ -33,3 +33,4 @@ El `.exe` incluye la carpeta `web/` y un pequeño servidor local (`main.go`) que
 - Los PDF escaneados (imágenes) necesitan OCR antes.
 - Un modelo local es más lento y de menor calidad que uno grande en la nube. Con modelos pequeños, usa el estilo «Fiel».
 - Sin probar aún con LM Studio, Unsloth ni las APIs de nube reales (el streaming a través del proxy sí está probado con un servidor simulado): si algo falla, abre un issue.
+- Si conviertes un PDF a EPUB, Word, PDF reconstruido o HTML, la app recorta las imágenes y los gráficos de cada página y los coloca entre los párrafos en el orden de la página. Un PDF a EPUB nunca será una copia exacta de la maquetación: para eso usa «Con el formato original».

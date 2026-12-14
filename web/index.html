@@ -664,7 +664,7 @@ async function readPdf(buf){
   const chapters=[];
   for(let a=1;a<=doc.numPages;a+=10){
     const b=Math.min(a+9,doc.numPages),its=items.filter(i=>i.pg>=a&&i.pg<=b);
-    if(its.length)chapters.push({title:a===b?'Página '+a:`Páginas ${a}–${b}`,items:its,headFirst:false});
+    if(its.length)chapters.push({title:a===b?'Página '+a:`Páginas ${a}–${b}`,items:its,headFirst:false,pages:[a-1,b-1]});
   }
   return {title:info.Title||'',author:info.Author||'',fmt:'pdf',orig:buf,geo,dirty,chapters};
 }
@@ -818,7 +818,7 @@ function makeBook(r){
         cur.src.push(p.trim());cur.ids.push(it.id);len+=p.length;
       }
     }
-    return {title:c.title,sel:true,headFirst:!!c.headFirst,chunks};
+    return {title:c.title,sel:true,headFirst:!!c.headFirst,pages:c.pages||null,chunks};
   }).filter(c=>c.chunks.length);
   const sampleText=plain(chapters.slice(0,6).flatMap(c=>c.chunks.flatMap(k=>k.src)).join(' '));
   return {title:r.title,author:r.author||'',fmt:r.fmt,orig:r.orig,geo:r.geo||null,dirty:r.dirty||[],lang:detectLang(sampleText),chapters,sample:false};
@@ -1129,46 +1129,119 @@ $('#go').onclick=()=>{running?stop():run()};
 /* ---------- descargas ---------- */
 const xesc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
 function outChapters(){
+  const gm=book.geo?new Map(book.geo.filter(g=>g.id!=null).map(g=>[g.id,g])):null;
   return book.chapters.map(c=>{
-    let ps=c.chunks.flatMap(k=>k.out?paras(k.out):k.src).map(plain),title=c.title;
-    if(c.headFirst&&ps.length>1){title=ps[0].slice(0,120);ps=ps.slice(1)}
-    return {title,paras:ps};
+    const ps=[],pos=[];
+    for(const k of c.chunks){
+      const arr=k.out?paras(k.out):k.src;
+      arr.forEach((t,i)=>{ps.push(plain(t));const g=gm&&k.ids&&gm.get(k.ids[i]);pos.push(g?{p:g.p,top:g.top}:null)});
+    }
+    let title=c.title,pp=ps,pz=pos;
+    if(c.headFirst&&ps.length>1){title=ps[0].slice(0,120);pp=ps.slice(1);pz=pos.slice(1)}
+    return {title,paras:pp,pos:pz,pages:c.pages};
+  });
+}
+/* --- gráficos del PDF: se quita el texto, se detectan las zonas con imágenes o dibujos y se recortan --- */
+let figCache={for:null,v:[]};
+const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
+async function getFigs(){
+  if(book.fmt!=='pdf'||!book.orig)return [];
+  if(figCache.for===book.orig)return figCache.v;
+  status('Extrayendo imágenes y gráficos del PDF…');
+  await loadScript(LIB.pdflib);await loadScript(LIB.pdf);await loadScript(LIB.pdfw);
+  const pdf=await PDFLib.PDFDocument.load(book.orig.slice(0),{ignoreEncryption:true});
+  for(const pg of pdf.getPages()){try{stripPageText(pdf,pg)}catch(e){}}
+  const lib=window.pdfjsLib;lib.GlobalWorkerOptions.workerSrc=LIB.pdfw;
+  const doc=await lib.getDocument({data:await pdf.save()}).promise;
+  const SC=2,CELL=8,figs=[],cv=document.createElement('canvas');
+  for(let pn=1;pn<=doc.numPages;pn++){
+    try{
+      const page=await doc.getPage(pn);if(page.rotate%360)continue;
+      const vp=page.getViewport({scale:SC}),W=Math.ceil(vp.width),H=Math.ceil(vp.height);
+      cv.width=W;cv.height=H;const cx=cv.getContext('2d',{willReadFrequently:true});
+      cx.fillStyle='#fff';cx.fillRect(0,0,W,H);
+      await page.render({canvasContext:cx,viewport:vp}).promise;
+      const d=cx.getImageData(0,0,W,H).data,gw=Math.ceil(W/CELL),gh=Math.ceil(H/CELL),g=new Uint8Array(gw*gh);
+      for(let y=0;y<H;y+=2)for(let x=0;x<W;x+=2){const i=(y*W+x)*4;if(d[i]<235||d[i+1]<235||d[i+2]<235)g[((y/CELL)|0)*gw+((x/CELL)|0)]=1}
+      const R=1,dil=new Uint8Array(gw*gh);
+      for(let y=0;y<gh;y++)for(let x=0;x<gw;x++)if(g[y*gw+x])for(let yy=Math.max(0,y-R);yy<=Math.min(gh-1,y+R);yy++)for(let xx=Math.max(0,x-R);xx<=Math.min(gw-1,x+R);xx++)dil[yy*gw+xx]=1;
+      const seen=new Uint8Array(gw*gh),regs=[];
+      for(let y0=0;y0<gh;y0++)for(let x0=0;x0<gw;x0++){
+        if(!dil[y0*gw+x0]||seen[y0*gw+x0])continue;
+        let x1=x0,x2=x0,y1=y0,y2=y0,cnt=0;const st=[[x0,y0]];seen[y0*gw+x0]=1;
+        while(st.length){const [x,y]=st.pop();if(g[y*gw+x]){cnt++;if(x<x1)x1=x;if(x>x2)x2=x;if(y<y1)y1=y;if(y>y2)y2=y}
+          for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+dx,ny=y+dy;if(nx>=0&&ny>=0&&nx<gw&&ny<gh&&dil[ny*gw+nx]&&!seen[ny*gw+nx]){seen[ny*gw+nx]=1;st.push([nx,ny])}}}
+        if(cnt)regs.push({x:x1*CELL,y:y1*CELL,w:Math.min(W,(x2+1)*CELL)-x1*CELL,h:Math.min(H,(y2+1)*CELL)-y1*CELL});
+      }
+      regs.filter(r=>r.w>=44&&r.h>=44&&r.w*r.h<0.85*W*H).sort((a,b)=>b.w*b.h-a.w*a.h).slice(0,12).forEach(r=>{
+        const px=cx.getImageData(r.x,r.y,r.w,r.h).data,hist=new Map();let n=0;
+        for(let i=0;i<px.length;i+=16){const k=(px[i]>>4)<<8|(px[i+1]>>4)<<4|(px[i+2]>>4);hist.set(k,(hist.get(k)||0)+1);n++}
+        if(Math.max(...hist.values())>0.93*n)return;
+        r.col=true;figs.push(r.cut={p:pn-1,top:+(page.view[3]-r.y/SC).toFixed(1),bottom:+(page.view[3]-(r.y+r.h)/SC).toFixed(1),wpt:r.w/SC,hpt:r.h/SC,wpx:r.w,hpx:r.h,_x:r.x,_y:r.y});
+      });
+      // recortar ahora, mientras la página está pintada
+      for(const f of figs.filter(f=>f.p===pn-1&&!f.data)){
+        const c2=document.createElement('canvas');c2.width=f.wpx;c2.height=f.hpx;const c2x=c2.getContext('2d');
+        c2x.fillStyle='#fff';c2x.fillRect(0,0,f.wpx,f.hpx);c2x.drawImage(cv,f._x,f._y,f.wpx,f.hpx,0,0,f.wpx,f.hpx);
+        const jpg=f.wpx*f.hpx>300000;f.mime=jpg?'image/jpeg':'image/png';f.ext=jpg?'jpg':'png';
+        const url=c2.toDataURL(f.mime,0.85);f.data=Uint8Array.from(atob(url.split(',')[1]),ch=>ch.charCodeAt(0));
+        delete f._x;delete f._y;
+      }
+    }catch(e){console.warn('figs',pn,e)}
+    if(pn%5===0)status(`Buscando imágenes… página ${pn} de ${doc.numPages}`);
+  }
+  figCache={for:book.orig,v:figs};
+  return figs;
+}
+function chaptersWithFigs(figs){
+  return outChapters().map(c=>{
+    const fs=(figs||[]).filter(f=>c.pages&&f.p>=c.pages[0]&&f.p<=c.pages[1]).sort((a,b)=>a.p-b.p||b.top-a.top),blocks=[];
+    c.paras.forEach((t,i)=>{
+      const ps=c.pos[i];
+      while(fs.length&&ps&&(fs[0].p<ps.p||(fs[0].p===ps.p&&fs[0].top>=ps.top-1)))blocks.push({f:fs.shift()});
+      blocks.push({s:t});
+    });
+    fs.forEach(f=>blocks.push({f}));
+    return {...c,blocks};
   });
 }
 const outName=ext=>`${book.title.replace(/[\\/:*?"<>|]+/g,'').slice(0,90)} (español).${ext}`;
-async function makeEpub(){
+async function makeEpub(figs){
   await loadScript(LIB.zip);
-  const z=new JSZip(),chs=outChapters(),uid='urn:uuid:'+(crypto.randomUUID?crypto.randomUUID():Date.now());
+  const z=new JSZip(),chs=chaptersWithFigs(figs),imgs=[],uid='urn:uuid:'+(crypto.randomUUID?crypto.randomUUID():Date.now());
   z.file('mimetype','application/epub+zip',{compression:'STORE'});
   z.file('META-INF/container.xml','<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
-  const css='body{font-family:serif;line-height:1.5;margin:0 5%}h1{text-align:center;margin:2em 0 1.5em;font-size:1.5em}p{text-indent:1.3em;margin:0;text-align:justify}h1+p{text-indent:0}';
+  const css='body{font-family:serif;line-height:1.5;margin:0 5%}h1{text-align:center;margin:2em 0 1.5em;font-size:1.5em}p{text-indent:1.3em;margin:0;text-align:justify}h1+p{text-indent:0}p.fig{text-indent:0;text-align:center;margin:1em 0}img{max-width:100%;height:auto}';
   z.file('OEBPS/style.css',css);
   const page=(t,b)=>`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="es" xml:lang="es"><head><meta charset="UTF-8"/><title>${xesc(t)}</title><link rel="stylesheet" href="style.css"/></head><body>${b}</body></html>`;
-  chs.forEach((c,i)=>z.file(`OEBPS/c${i+1}.xhtml`,page(c.title,`<h1>${xesc(c.title)}</h1>`+c.paras.map(p=>`<p>${xesc(p)}</p>`).join(''))));
+  chs.forEach((c,i)=>z.file(`OEBPS/c${i+1}.xhtml`,page(c.title,`<h1>${xesc(c.title)}</h1>`+c.blocks.map(b=>{if(b.s!==undefined)return `<p>${xesc(b.s)}</p>`;const n=imgs.length+1;imgs.push({n,f:b.f});return `<p class="fig"><img src="images/f${n}.${b.f.ext}" alt=""/></p>`}).join(''))));
+  imgs.forEach(m=>z.file(`OEBPS/images/f${m.n}.${m.f.ext}`,m.f.data));
   z.file('OEBPS/nav.xhtml',page('Índice',`<nav epub:type="toc" id="toc"><h1>Índice</h1><ol>${chs.map((c,i)=>`<li><a href="c${i+1}.xhtml">${xesc(c.title)}</a></li>`).join('')}</ol></nav>`));
   z.file('OEBPS/toc.ncx',`<?xml version="1.0" encoding="UTF-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="${uid}"/></head><docTitle><text>${xesc(book.title)}</text></docTitle><navMap>${chs.map((c,i)=>`<navPoint id="n${i+1}" playOrder="${i+1}"><navLabel><text>${xesc(c.title)}</text></navLabel><content src="c${i+1}.xhtml"/></navPoint>`).join('')}</navMap></ncx>`);
   const mod=new Date().toISOString().replace(/\.\d+Z$/,'Z');
-  z.file('OEBPS/content.opf',`<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="es"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">${uid}</dc:identifier><dc:title>${xesc(book.title)}</dc:title>${book.author?`<dc:creator>${xesc(book.author)}</dc:creator>`:''}<dc:language>es</dc:language><meta property="dcterms:modified">${mod}</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="css" href="style.css" media-type="text/css"/>${chs.map((c,i)=>`<item id="c${i+1}" href="c${i+1}.xhtml" media-type="application/xhtml+xml"/>`).join('')}</manifest><spine toc="ncx">${chs.map((c,i)=>`<itemref idref="c${i+1}"/>`).join('')}</spine></package>`);
+  z.file('OEBPS/content.opf',`<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="es"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">${uid}</dc:identifier><dc:title>${xesc(book.title)}</dc:title>${book.author?`<dc:creator>${xesc(book.author)}</dc:creator>`:''}<dc:language>es</dc:language><meta property="dcterms:modified">${mod}</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="css" href="style.css" media-type="text/css"/>${imgs.map(m=>`<item id="f${m.n}" href="images/f${m.n}.${m.f.ext}" media-type="${m.f.mime}"/>`).join('')}${chs.map((c,i)=>`<item id="c${i+1}" href="c${i+1}.xhtml" media-type="application/xhtml+xml"/>`).join('')}</manifest><spine toc="ncx">${chs.map((c,i)=>`<itemref idref="c${i+1}"/>`).join('')}</spine></package>`);
   return z.generateAsync({type:'blob',mimeType:'application/epub+zip'});
 }
-async function makeDocx(){
+async function makeDocx(figs){
   await loadScript(LIB.zip);
-  const z=new JSZip(),chs=outChapters();
+  const z=new JSZip(),chs=chaptersWithFigs(figs),imgs=[];
+  const pic=f=>{const n=imgs.length+1;imgs.push({n,f});const k=Math.min(1,432/f.wpt),cx=Math.round(f.wpt*k*12700),cy=Math.round(f.hpt*k*12700);return `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="Imagen ${n}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="f${n}.${f.ext}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg${n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`};
   const run=(t,props='')=>`<w:r>${props?`<w:rPr>${props}</w:rPr>`:''}<w:t xml:space="preserve">${xesc(t)}</w:t></w:r>`;
   let body=`<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="2400" w:after="240"/></w:pPr>${run(book.title,'<w:b/><w:sz w:val="56"/>')}</w:p>`;
   if(book.author)body+=`<w:p><w:pPr><w:jc w:val="center"/></w:pPr>${run(book.author,'<w:sz w:val="32"/>')}</w:p>`;
   for(const c of chs){
     body+=`<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pageBreakBefore/></w:pPr>${run(c.title)}</w:p>`;
-    body+=c.paras.map(p=>`<w:p><w:pPr><w:ind w:firstLine="400"/><w:jc w:val="both"/></w:pPr>${run(p)}</w:p>`).join('');
+    body+=c.blocks.map(b=>b.s!==undefined?`<w:p><w:pPr><w:ind w:firstLine="400"/><w:jc w:val="both"/></w:pPr>${run(b.s)}</w:p>`:pic(b.f)).join('');
   }
-  z.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
+  z.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
   z.file('_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  z.file('word/_rels/document.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  z.file('word/_rels/document.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'+imgs.map(m=>`<Relationship Id="rIdImg${m.n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/f${m.n}.${m.f.ext}"/>`).join('')+'</Relationships>');
+  imgs.forEach(m=>z.file(`word/media/f${m.n}.${m.f.ext}`,m.f.data));
   z.file('word/styles.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:sz w:val="24"/><w:lang w:val="es-ES"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:jc w:val="center"/><w:spacing w:before="480" w:after="360"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style></w:styles>');
-  z.file('word/document.xml',`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`);
+  z.file('word/document.xml',`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`);
   return z.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
 }
-async function makePdf(){
+async function makePdf(figs){
   await loadScript(LIB.jspdf);
   const {jsPDF}=window.jspdf;
   const d=new jsPDF({unit:'pt',format:'a5'});
@@ -1180,13 +1253,18 @@ async function makePdf(){
   if(book.author){d.setFont('times','normal');d.setFontSize(14);d.text(fix(book.author),W/2,H/3+60,{align:'center'})}
   let pn=1;
   const foot=()=>{d.setFont('times','normal');d.setFontSize(9);d.text(String(++pn),W/2,H-22,{align:'center'})};
-  for(const c of outChapters()){
+  for(const c of chaptersWithFigs(figs)){
     d.addPage();foot();y=M+40;
     d.setFont('times','bold');d.setFontSize(16);
     for(const l of d.splitTextToSize(fix(c.title),W-2*M)){d.text(l,W/2,y,{align:'center'});y+=22}
     y+=18;d.setFont('times','normal');d.setFontSize(11);
-    for(const p of c.paras){
-      const ls=d.splitTextToSize(fix(p),W-2*M-14);
+    for(const b of c.blocks){
+      if(b.s===undefined){
+        const k=Math.min(1,(W-2*M)/b.f.wpt,(H-2*M)/b.f.hpt),w=b.f.wpt*k,h=b.f.hpt*k;
+        if(y+h>H-M){d.addPage();foot();d.setFont('times','normal');d.setFontSize(11);y=M}
+        d.addImage('data:'+b.f.mime+';base64,'+b64(b.f.data),b.f.ext==='jpg'?'JPEG':'PNG',(W-w)/2,y,w,h);y+=h+8;continue;
+      }
+      const p=b.s,ls=d.splitTextToSize(fix(p),W-2*M-14);
       ls.forEach((l,i)=>{if(y>H-M){d.addPage();foot();d.setFont('times','normal');d.setFontSize(11);y=M}d.text(l,M+(i?0:14),y);y+=LH});
       y+=3;
     }
@@ -1194,9 +1272,9 @@ async function makePdf(){
   return d.output('blob');
 }
 function makeTxt(){return outChapters().map(c=>c.title.toUpperCase()+'\n\n'+c.paras.join('\n\n')).join('\n\n\n')}
-function makeHtml(){
-  const chs=outChapters();
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(book.title)}</title><style>body{font:18px/1.65 Georgia,serif;max-width:38em;margin:3em auto;padding:0 1em;color:#1a1a1a}h1{text-align:center}h2{text-align:center;margin-top:3em}p{text-indent:1.3em;margin:0 0 .3em}</style></head><body><h1>${esc(book.title)}</h1>${book.author?`<p style="text-align:center;text-indent:0">${esc(book.author)}</p>`:''}${chs.map(c=>`<h2>${esc(c.title)}</h2>`+c.paras.map(p=>`<p>${esc(p)}</p>`).join('')).join('')}</body></html>`;
+function makeHtml(figs){
+  const chs=chaptersWithFigs(figs);
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(book.title)}</title><style>body{font:18px/1.65 Georgia,serif;max-width:38em;margin:3em auto;padding:0 1em;color:#1a1a1a}h1{text-align:center}h2{text-align:center;margin-top:3em}p{text-indent:1.3em;margin:0 0 .3em}</style></head><body><h1>${esc(book.title)}</h1>${book.author?`<p style="text-align:center;text-indent:0">${esc(book.author)}</p>`:''}${chs.map(c=>`<h2>${esc(c.title)}</h2>`+c.blocks.map(b=>b.s!==undefined?`<p>${esc(b.s)}</p>`:`<p style="text-indent:0;text-align:center"><img style="max-width:100%;height:auto" alt="" src="data:${b.f.mime};base64,${b64(b.f.data)}"></p>`).join('')).join('')}</body></html>`;
 }
 function saveBlob(name,data){
   const bl=data instanceof Blob?data:new Blob([data],{type:'text/plain;charset=utf-8'});
@@ -1218,7 +1296,10 @@ document.querySelector('.dl').addEventListener('click',async e=>{
       if(need&&!book.orig){toast('No tengo el archivo original guardado: lo reconstruyo desde cero.');ext=f='epub'}
       else data=ext==='epub'?await rebuildEpub():ext==='docx'?await rebuildDocx():ext==='pdf'?await rebuildPdf():ext==='html'?await rebuildHtml():makeTxt();
     }
-    if(!data)data=ext==='epub'?await makeEpub():ext==='docx'?await makeDocx():ext==='pdf'?await makePdf():ext==='txt'?makeTxt():makeHtml();
+    if(!data){
+      const figs=book.fmt==='pdf'&&['epub','docx','pdf','html'].includes(ext)?await getFigs():[];
+      data=ext==='epub'?await makeEpub(figs):ext==='docx'?await makeDocx(figs):ext==='pdf'?await makePdf(figs):ext==='txt'?makeTxt():makeHtml(figs);
+    }
     saveBlob(outName(ext),data);
     status('Archivo creado: '+outName(ext)+' (mira tu carpeta de Descargas).');
   }catch(err){
