@@ -86,6 +86,8 @@ textarea{min-height:84px;resize:vertical;font-size:15px}
 .dl{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .dl span{font-weight:600;font-size:14px;margin-right:4px}
 .dl button{border:1px solid var(--line);background:var(--card);border-radius:10px;min-height:44px;padding:6px 14px;font-weight:600;font-size:14px}
+.dl button.main{background:var(--blue);color:#fff;border-color:var(--blue)}
+.dl .sub{font-weight:400;color:var(--mute)}
 .dl button:hover{border-color:var(--blue);color:var(--blue)}
 .book{background:var(--paper);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .bhead{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -230,6 +232,8 @@ textarea{min-height:84px;resize:vertical;font-size:15px}
     <div class="status" id="status" aria-live="polite"></div>
     <div class="dl">
       <span>Descargar en español:</span>
+      <button type="button" data-f="orig" id="dlOrig" class="main">Con el formato original</button>
+      <span class="sub">o reconstruido como:</span>
       <button type="button" data-f="epub">EPUB</button>
       <button type="button" data-f="docx">Word</button>
       <button type="button" data-f="pdf">PDF</button>
@@ -237,6 +241,7 @@ textarea{min-height:84px;resize:vertical;font-size:15px}
       <button type="button" data-f="html">HTML</button>
       <button type="button" id="copy">Copiar capítulo</button>
     </div>
+    <p class="note" id="fmtNote"></p>
     <article class="book" id="book">
       <div class="empty">Cargando…</div>
     </article>
@@ -255,7 +260,7 @@ textarea{min-height:84px;resize:vertical;font-size:15px}
 <script>
 {
 const LIB={
-  zip:'lib/jszip.min.js',pdf:'lib/pdf.min.js',pdfw:'lib/pdf.worker.min.js',mammoth:'lib/mammoth.browser.min.js',jspdf:'lib/jspdf.umd.min.js'
+  zip:'lib/jszip.min.js',pdf:'lib/pdf.min.js',pdfw:'lib/pdf.worker.min.js',pdflib:'lib/pdf-lib.min.js',jspdf:'lib/jspdf.umd.min.js'
 };
 const CHUNK=2400;
 const conc=()=>isCloud()?3:1;
@@ -321,19 +326,35 @@ function detectLang(text){
 }
 const srcLang=()=>set.from==='auto'?(book?.lang||'en'):set.from;
 
-/* ---------- lectura de archivos ---------- */
+/* ---------- lectura de archivos (conservando el formato) ---------- */
 const CH_RE=/^(chapter|chapitre|cap[ií]tulo|book|livre|part|partie|prologue|pr[oó]logo|epilogue|[ée]pilogue)\b[\s\d.:IVXLCDMivxlcdm—–-]*/i;
-function toChapters(paras){
+const TAGRE=/<\/?[a-z]\d+\s*\/?>/g;
+const escT=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const unesc=s=>String(s).replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
+const plain=s=>unesc(String(s).replace(TAGRE,''));
+const hasLetters=s=>/\p{L}/u.test(s);
+const WN='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const XMLNS='http://www.w3.org/XML/1998/namespace';
+const FMT_LABEL={epub:'EPUB',docx:'Word',pdf:'PDF',html:'HTML',txt:'TXT',md:'TXT'};
+const FMT_NOTE={
+  epub:'Con «formato original» se conservan imágenes, estilos, portada, índice, cursivas, negritas y enlaces: solo cambia el texto.',
+  docx:'Con «formato original» se conservan imágenes, tablas, estilos, encabezados y saltos de página: solo cambia el texto.',
+  pdf:'Con «formato original» el texto traducido se coloca sobre cada párrafo y se conservan las imágenes y los gráficos. El texto puede reducirse un poco para caber, y el texto que sea parte de una imagen no se traduce.',
+  html:'Con «formato original» se conserva toda la estructura de la página, las imágenes y los estilos: solo cambia el texto.',
+  txt:'Es texto plano, así que no tiene más formato que los párrafos.',md:'Es texto plano, así que no tiene más formato que los párrafos.'
+};
+function toChapters(items){
   const chs=[];let cur=null;
-  for(const p of paras){
-    if(p.length<90&&CH_RE.test(p)){cur={title:p,paras:[]};chs.push(cur);continue}
-    if(!cur){cur={title:'Inicio',paras:[]};chs.push(cur)}
-    cur.paras.push(p);
+  for(const it of items){
+    const p=plain(it.t);
+    if((p.length<90&&CH_RE.test(p))||(it.h&&p.length<120&&(!cur||cur.items.length>(cur.headFirst?1:0)))){cur={title:p,items:[it],headFirst:true};chs.push(cur);continue}
+    if(!cur){cur={title:'Inicio',items:[],headFirst:false};chs.push(cur)}
+    cur.items.push(it);
   }
-  const real=chs.filter(c=>c.paras.length);
-  if(real.length>=2)return real;
-  const all=chs.flatMap(c=>c.paras),out=[];let part=null,w=0;
-  for(const p of all){if(!part||w>4000){part={title:'Parte '+(out.length+1),paras:[]};out.push(part);w=0}part.paras.push(p);w+=words(p)}
+  const real=chs.filter(c=>c.items.length>(c.headFirst?1:0));
+  if(real.length>=2)return chs.filter(c=>c.items.length);
+  const out=[];let part=null,w=0;
+  for(const it of items){if(!part||w>4000){part={title:'Parte '+(out.length+1),items:[],headFirst:false};out.push(part);w=0}part.items.push(it);w+=words(plain(it.t))}
   return out;
 }
 function decodeText(buf){
@@ -345,95 +366,336 @@ function textToParas(t){
   const parts=blanks>lines*0.08?t.split(/\n\s*\n/):t.split('\n');
   return parts.map(p=>p.replace(/\s*\n\s*/g,' ').replace(/[ \t]+/g,' ').trim()).filter(Boolean);
 }
-function htmlToBlocks(doc){
-  const SEL='p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,dt,dd';
-  const body=doc.body||doc.documentElement;
-  let els=[...body.querySelectorAll(SEL)].filter(e=>!e.querySelector(SEL));
-  if(!els.length)return textToParas(body.textContent||'').map(t=>({t,h:false}));
-  return els.map(e=>({t:(e.textContent||'').replace(/\s+/g,' ').trim(),h:/^H[1-6]$/i.test(e.tagName)})).filter(b=>b.t);
+
+/* --- HTML / EPUB: bloques de texto con etiquetas en línea --- */
+const BSEL='p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,dt,dd,figcaption,td,th,caption,div';
+const VOID=['img','br','svg','hr','math','object','video','audio','canvas','input','image'];
+function blocksOfDoc(doc){const body=doc.body||doc.documentElement;return [...body.querySelectorAll(BSEL)].filter(e=>!e.querySelector(BSEL))}
+function tokenize(el){
+  const table=[null];
+  const walk=node=>{let s='';
+    for(const c of node.childNodes){
+      if(c.nodeType===3)s+=escT(c.nodeValue.replace(/\s+/g,' '));
+      else if(c.nodeType===1){
+        const t=c.tagName.toLowerCase();
+        if(t==='script'||t==='style')continue;
+        if(VOID.includes(t)){table.push(c);s+=`<x${table.length-1}/>`;continue}
+        const k=(t==='em'||t==='i')?'i':(t==='strong'||t==='b')?'b':t==='a'?'a':'x';
+        table.push(c);const n=table.length-1;
+        s+=`<${k}${n}>${walk(c)}</${k}${n}>`;
+      }
+    }
+    return s;
+  };
+  return {text:walk(el).replace(/\s+/g,' ').trim(),table};
 }
-function blocksToChapters(blocks){
-  const hasH=blocks.filter(b=>b.h).length>=2;
-  if(!hasH)return toChapters(blocks.map(b=>b.t));
-  const chs=[];let cur=null;
-  for(const b of blocks){
-    if(b.h&&b.t.length<120&&(!cur||cur.paras.length)){cur={title:b.t,paras:[]};chs.push(cur);continue}
-    if(!cur){cur={title:'Inicio',paras:[]};chs.push(cur)}
-    cur.paras.push(b.t);
+const TOKRE=/<(\/?)([ibax])(\d+)(\/?)>/g;
+function parseTokens(str,table){
+  const toks=[],stack=[],seen=new Set();let last=0,m;
+  TOKRE.lastIndex=0;
+  while((m=TOKRE.exec(str))){
+    if(m.index>last)toks.push({t:'text',v:str.slice(last,m.index)});
+    last=TOKRE.lastIndex;
+    const n=+m[3];
+    if(!table[n])return null;
+    if(m[4]){if(m[1]||seen.has(n))return null;seen.add(n);toks.push({t:'void',n})}
+    else if(m[1]){if(stack.pop()!==n)return null;toks.push({t:'close',n})}
+    else{if(seen.has(n))return null;seen.add(n);stack.push(n);toks.push({t:'open',n})}
   }
-  return chs.filter(c=>c.paras.length);
+  if(last<str.length)toks.push({t:'text',v:str.slice(last)});
+  if(stack.length||seen.size!==table.length-1)return null;
+  return toks;
 }
-async function readEpub(buf){
+function applyBlock(el,str,table){
+  const doc=el.ownerDocument,toks=parseTokens(str,table);
+  while(el.firstChild)el.removeChild(el.firstChild);
+  if(!toks){
+    el.appendChild(doc.createTextNode(plain(str)));
+    table.forEach((n,i)=>{if(i&&VOID.includes(n.tagName.toLowerCase()))el.appendChild(n.cloneNode(true))});
+    return;
+  }
+  const stack=[el];
+  for(const t of toks){
+    const top=stack[stack.length-1];
+    if(t.t==='text')top.appendChild(doc.createTextNode(unesc(t.v)));
+    else if(t.t==='open'){const c=table[t.n].cloneNode(false);top.appendChild(c);stack.push(c)}
+    else if(t.t==='close')stack.pop();
+    else top.appendChild(table[t.n].cloneNode(true));
+  }
+}
+function scanBlocks(doc,start){
+  const out=[];let id=start;
+  for(const el of blocksOfDoc(doc)){const tk=tokenize(el);if(!hasLetters(plain(tk.text)))continue;out.push({el,tk,id:id++,h:/^h[1-6]$/i.test(el.tagName)})}
+  return out;
+}
+function parseXhtml(src){
+  let doc=new DOMParser().parseFromString(src,'application/xhtml+xml'),xml=true;
+  if(doc.querySelector('parsererror')){doc=new DOMParser().parseFromString(src,'text/html');xml=false}
+  return {doc,xml};
+}
+function setLangEs(doc,x){const r=doc.documentElement;r.setAttribute('lang','es');if(x)try{r.setAttributeNS(XMLNS,'xml:lang','es')}catch(e){}}
+
+/* --- EPUB --- */
+async function epubScan(buf){
   await loadScript(LIB.zip);
   const zip=await JSZip.loadAsync(buf);
   const xml=s=>new DOMParser().parseFromString(s,'application/xml');
   const cont=xml(await zip.file('META-INF/container.xml').async('string'));
   const opfPath=cont.querySelector('rootfile').getAttribute('full-path');
   const base=opfPath.includes('/')?opfPath.slice(0,opfPath.lastIndexOf('/')+1):'';
-  const opf=xml(await zip.file(opfPath).async('string'));
-  const byTag=(n)=>opf.getElementsByTagNameNS('*',n)[0]?.textContent?.trim()||'';
+  const opfText=await zip.file(opfPath).async('string');
+  const opf=xml(opfText);
   const man={};for(const it of opf.getElementsByTagNameNS('*','item'))man[it.getAttribute('id')]=it.getAttribute('href');
   const norm=p=>{const out=[];for(const s of p.split('/')){if(s==='..')out.pop();else if(s&&s!=='.')out.push(s)}return out.join('/')};
-  const chapters=[];
+  const docs=[];let id=0;
   const refs=[...opf.getElementsByTagNameNS('*','itemref')];
   for(let i=0;i<refs.length;i++){
     const href=man[refs[i].getAttribute('idref')];if(!href)continue;
-    const f=zip.file(norm(base+decodeURIComponent(href.split('#')[0])));if(!f)continue;
-    const src=await f.async('string');
-    let doc=new DOMParser().parseFromString(src,'application/xhtml+xml');
-    if(doc.querySelector('parsererror'))doc=new DOMParser().parseFromString(src,'text/html');
-    const blocks=htmlToBlocks(doc);
-    const total=blocks.reduce((n,b)=>n+b.t.length,0);
-    if(total<60)continue;
-    let title=blocks.find(b=>b.h)?.t;
-    const paras=blocks.map(b=>b.t);
-    if(title&&paras[0]===title)paras.shift();
-    chapters.push({title:(title||'Sección '+(chapters.length+1)).slice(0,120),paras});
+    let path=norm(base+decodeURIComponent(href.split('#')[0]));
+    const f=zip.file(path);if(!f)continue;
+    const {doc,xml:isXml}=parseXhtml(await f.async('string'));
+    const blocks=scanBlocks(doc,id);id+=blocks.length;
+    docs.push({path,doc,isXml,blocks});
     status('Leyendo EPUB… '+Math.round((i+1)/refs.length*100)+'%');
   }
-  return {title:byTag('title'),author:byTag('creator'),chapters};
+  const byTag=n=>opf.getElementsByTagNameNS('*',n)[0]?.textContent?.trim()||'';
+  return {zip,opfPath,opfText,docs,title:byTag('title'),author:byTag('creator')};
+}
+async function readEpub(buf){
+  const s=await epubScan(buf);
+  const chapters=[];
+  for(const d of s.docs){
+    if(!d.blocks.length)continue;
+    const items=d.blocks.map(b=>({t:b.tk.text,id:b.id,h:b.h}));
+    const headFirst=items[0].h&&plain(items[0].t).length<120;
+    chapters.push({title:headFirst?plain(items[0].t):'Sección '+(chapters.length+1),items,headFirst});
+  }
+  return {title:s.title,author:s.author,fmt:'epub',orig:buf,chapters};
+}
+async function rebuildEpub(){
+  const s=await epubScan(book.orig.slice(0)),om=outMap();
+  for(const d of s.docs){
+    if(!d.blocks.some(b=>om[b.id]))continue;
+    for(const b of d.blocks)if(om[b.id])applyBlock(b.el,om[b.id],b.tk.table);
+    setLangEs(d.doc,d.isXml);
+    const str=new XMLSerializer().serializeToString(d.doc);
+    s.zip.file(d.path,(d.isXml&&!/^\s*<\?xml/.test(str)?'<?xml version="1.0" encoding="utf-8"?>\n':'')+str);
+  }
+  const lang=/<dc:language[^>]*>[^<]*<\/dc:language>/;
+  s.zip.file(s.opfPath,lang.test(s.opfText)?s.opfText.replace(lang,'<dc:language>es</dc:language>'):s.opfText);
+  s.zip.file('mimetype','application/epub+zip',{compression:'STORE'});
+  return s.zip.generateAsync({type:'blob',mimeType:'application/epub+zip',compression:'DEFLATE'});
+}
+
+/* --- HTML --- */
+async function readHtml(buf){
+  const doc=new DOMParser().parseFromString(decodeText(buf),'text/html');
+  const blocks=scanBlocks(doc,0);
+  return {title:doc.title||'',author:'',fmt:'html',orig:buf,chapters:toChapters(blocks.map(b=>({t:b.tk.text,id:b.id,h:b.h})))};
+}
+async function rebuildHtml(){
+  const doc=new DOMParser().parseFromString(decodeText(book.orig.slice(0)),'text/html'),om=outMap();
+  for(const b of scanBlocks(doc,0))if(om[b.id])applyBlock(b.el,om[b.id],b.tk.table);
+  setLangEs(doc);
+  return '<!DOCTYPE html>\n'+doc.documentElement.outerHTML;
+}
+
+/* --- DOCX --- */
+const directT=r=>[...r.children].filter(c=>c.localName==='t'&&c.namespaceURI===WN);
+function ownerP(n){for(n=n.parentNode;n;n=n.parentNode)if(n.localName==='p'&&n.namespaceURI===WN)return n;return null}
+async function docxScan(buf){
+  await loadScript(LIB.zip);
+  const zip=await JSZip.loadAsync(buf);
+  const names=Object.keys(zip.files).filter(n=>/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n)).sort((a,b)=>a==='word/document.xml'?-1:b==='word/document.xml'?1:a.localeCompare(b));
+  const parts=[];let id=0;
+  for(const name of names){
+    const xdoc=new DOMParser().parseFromString(await zip.file(name).async('string'),'application/xml');
+    const units=[];
+    for(const p of xdoc.getElementsByTagNameNS(WN,'p')){
+      const runs=[...p.getElementsByTagNameNS(WN,'r')].filter(r=>ownerP(r)===p&&directT(r).length);
+      if(!runs.length)continue;
+      const segs=[];
+      for(const r of runs){
+        const rp=[...r.children].find(c=>c.localName==='rPr'&&c.namespaceURI===WN);
+        const key=rp?new XMLSerializer().serializeToString(rp):'';
+        const txt=directT(r).map(t=>t.textContent).join('');
+        const last=segs[segs.length-1];
+        if(last&&last.key===key){last.runs.push(r);last.text+=txt}else segs.push({key,runs:[r],text:txt});
+      }
+      const all=segs.map(s=>s.text).join('');
+      if(!hasLetters(all))continue;
+      const multi=segs.length>1&&segs.length<=8;
+      const text=multi?segs.map((s,i)=>`<r${i+1}>${escT(s.text)}</r${i+1}>`).join(''):escT(all);
+      const ps=[...p.children].find(c=>c.localName==='pPr'),st=ps&&[...ps.children].find(c=>c.localName==='pStyle');
+      const sv=st?(st.getAttributeNS(WN,'val')||st.getAttribute('w:val')||''):'';
+      units.push({p,segs,multi,id:id++,text,h:/^(heading|t[ií]tulo|title)/i.test(sv)});
+    }
+    parts.push({name,xdoc,units});
+  }
+  return {zip,parts};
+}
+async function readDocx(buf){
+  const s=await docxScan(buf);
+  const main=s.parts.find(p=>p.name==='word/document.xml');
+  if(!main)throw new Error('Este archivo Word no tiene un documento válido.');
+  const chapters=toChapters(main.units.map(u=>({t:u.text,id:u.id,h:u.h})));
+  const extra=s.parts.filter(p=>p!==main).flatMap(p=>p.units);
+  if(extra.length)chapters.push({title:'Notas, encabezados y pies',items:extra.map(u=>({t:u.text,id:u.id})),headFirst:false});
+  return {title:'',author:'',fmt:'docx',orig:buf,chapters};
+}
+function setSegText(seg,txt){
+  let first=true;
+  for(const r of seg.runs)for(const t of directT(r)){
+    if(first){t.textContent=txt;t.setAttributeNS(XMLNS,'xml:space','preserve');first=false}else t.parentNode.removeChild(t);
+  }
+}
+function applyDocx(u,str){
+  if(u.multi){
+    const found=[];let m;const re=/<r(\d+)>([\s\S]*?)<\/r\1>/g;
+    while((m=re.exec(str)))found.push([+m[1],m[2]]);
+    const ok=found.length===u.segs.length&&new Set(found.map(f=>f[0])).size===u.segs.length&&found.every(f=>f[0]>=1&&f[0]<=u.segs.length);
+    if(ok){found.forEach(([n,t])=>setSegText(u.segs[n-1],unesc(t.replace(TAGRE,''))));return}
+  }
+  u.segs.forEach((s,i)=>setSegText(s,i?'':plain(str)));
+}
+async function rebuildDocx(){
+  const s=await docxScan(book.orig.slice(0)),om=outMap();
+  for(const part of s.parts){
+    if(!part.units.some(u=>om[u.id]))continue;
+    for(const u of part.units)if(om[u.id])applyDocx(u,om[u.id]);
+    const str=new XMLSerializer().serializeToString(part.xdoc);
+    s.zip.file(part.name,(/^\s*<\?xml/.test(str)?'':'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n')+str);
+  }
+  return s.zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',compression:'DEFLATE'});
+}
+
+/* --- PDF: se leen párrafos con su posición --- */
+function pdfParas(its){
+  const A=[];
+  for(const i of its){
+    if(!('str' in i)||!i.str)continue;
+    const t=i.transform,sz=Math.hypot(t[0],t[1])||i.height||10;
+    if(sz<1||Math.abs(t[1])>0.2*sz)continue;
+    A.push({s:i.str,x:t[4],y:t[5],w:i.width,sz});
+  }
+  A.sort((a,b)=>b.y-a.y||a.x-b.x);
+  const lines=[];
+  for(const a of A){
+    const L=lines.find(l=>Math.abs(l.y-a.y)<=0.35*Math.max(l.sz,a.sz));
+    if(L){L.it.push(a);L.sz=Math.max(L.sz,a.sz)}else lines.push({y:a.y,sz:a.sz,it:[a]});
+  }
+  const segs=[];
+  for(const L of lines){
+    L.it.sort((a,b)=>a.x-b.x);
+    let cur=null;
+    for(const a of L.it){
+      if(cur&&a.x-cur.x1<=2.2*L.sz){
+        const gap=a.x-cur.x1;
+        cur.text+=(gap>0.12*L.sz&&!/\s$/.test(cur.text)&&!/^\s/.test(a.s)?' ':'')+a.s;cur.x1=Math.max(cur.x1,a.x+a.w);
+      }else{cur={x0:a.x,x1:a.x+a.w,y:L.y,sz:L.sz,text:a.s};segs.push(cur)}
+    }
+  }
+  segs.forEach(s=>s.text=s.text.replace(/\s+/g,' ').trim());
+  const live=segs.filter(s=>s.text).sort((a,b)=>b.y-a.y||a.x0-b.x0);
+  let open=[];const done=[];
+  for(const g of live){
+    open=open.filter(P=>{if(P.lastY-g.y>4*P.sz){done.push(P);return false}return true});
+    let best=null,bg=1e9;
+    for(const P of open){
+      const gap=P.lastY-g.y;
+      if(gap<0.5*g.sz||gap>1.85*Math.max(P.sz,g.sz))continue;
+      if(Math.abs(P.sz-g.sz)>0.18*P.sz+0.5)continue;
+      if(!(g.x0<P.x1&&g.x1>P.left))continue;
+      if(Math.abs(g.x0-P.left)>3.2*g.sz)continue;
+      if(P.lastW<0.72*P.maxW&&/[.!?:;”"»…)]$/.test(P.lastText))continue;
+      if(g.x0-P.left>0.8*g.sz&&P.lines>=2)continue;
+      if(gap<bg){best=P;bg=gap}
+    }
+    if(best){
+      const P=best;
+      P.text=/[A-Za-zÀ-ÿ]-$/.test(P.text)&&/^[a-zà-ÿ]/.test(g.text)?P.text.slice(0,-1)+g.text:P.text+' '+g.text;
+      P.lines++;P.lastY=g.y;P.left=Math.min(P.left,g.x0);P.x1=Math.max(P.x1,g.x1);P.maxW=Math.max(P.maxW,g.x1-g.x0);P.lastW=g.x1-g.x0;P.lastText=g.text;P.bottom=g.y-0.22*g.sz;P.szs.push(g.sz);
+    }else open.push({left:g.x0,x1:g.x1,top:g.y+0.78*g.sz,bottom:g.y-0.22*g.sz,sz:g.sz,szs:[g.sz],lines:1,firstY:g.y,lastY:g.y,text:g.text,maxW:g.x1-g.x0,lastW:g.x1-g.x0,lastText:g.text,single:{x0:g.x0,x1:g.x1}});
+  }
+  done.push(...open);
+  return done.filter(P=>hasLetters(P.text)).sort((a,b)=>b.top-a.top||a.left-b.left).map(P=>({
+    x0:+P.left.toFixed(2),x1:+P.x1.toFixed(2),top:+P.top.toFixed(2),bottom:+P.bottom.toFixed(2),
+    size:+(P.szs.reduce((a,b)=>a+b,0)/P.szs.length).toFixed(2),
+    lh:+(P.lines>1?(P.firstY-P.lastY)/(P.lines-1):P.sz*1.2).toFixed(2),lines:P.lines,
+    one:P.lines===1?[+P.single.x0.toFixed(2),+P.single.x1.toFixed(2)]:null,text:P.text
+  }));
 }
 async function readPdf(buf){
   status('Cargando lector de PDF…');
   await loadScript(LIB.pdf);await loadScript(LIB.pdfw);
   const lib=window.pdfjsLib;lib.GlobalWorkerOptions.workerSrc=LIB.pdfw;
-  const doc=await lib.getDocument({data:new Uint8Array(buf)}).promise;
+  const doc=await lib.getDocument({data:new Uint8Array(buf.slice(0))}).promise;
   let info={};try{info=(await doc.getMetadata()).info||{}}catch(e){}
-  const lines=[];
-  for(let p=1;p<=doc.numPages;p++){
-    const tc=await (await doc.getPage(p)).getTextContent();
-    let line='',lastY=null;
-    for(const it of tc.items){
-      if(!('str' in it))continue;
-      const y=it.transform[5];
-      if(lastY!==null&&Math.abs(y-lastY)>2&&line.trim()){lines.push(line);line=''}
-      line+=it.str;lastY=y;
-      if(it.hasEOL){lines.push(line);line='';lastY=null}
+  const geo=[],items=[];let chars=0;
+  for(let pn=1;pn<=doc.numPages;pn++){
+    const page=await doc.getPage(pn),tc=await page.getTextContent(),pw=page.view[2]-page.view[0];
+    for(const g of pdfParas(tc.items)){
+      g.p=pn-1;g.pw=+pw.toFixed(1);geo.push(g);chars+=g.text.length;
+      items.push({t:escT(g.text),id:geo.length-1,pg:pn});
     }
-    if(line.trim())lines.push(line);
-    lines.push('');
-    if(p%5===0||p===doc.numPages)status('Leyendo PDF… página '+p+' de '+doc.numPages);
+    if(pn%5===0||pn===doc.numPages)status('Leyendo PDF… página '+pn+' de '+doc.numPages);
   }
-  const clean=lines.map(s=>s.replace(/\s+/g,' ').trim()).filter(s=>!/^\d{1,4}$/.test(s));
-  const lens=clean.filter(Boolean).map(s=>s.length).sort((a,b)=>a-b);
-  const typical=lens[Math.floor(lens.length*.75)]||60;
-  const paras=[];let cur='';
-  for(let i=0;i<clean.length;i++){
-    const s=clean[i];if(!s)continue;
-    if(cur){cur=/[A-Za-zÀ-ÿ]-$/.test(cur)&&/^[a-zà-ÿ]/.test(s)?cur.slice(0,-1)+s:cur+' '+s}else cur=s;
-    const next=clean.slice(i+1).find(Boolean)||'';
-    const short=s.length<typical*.72;
-    if((short&&/[.!?:»"”’)\]…]$/.test(s))||(short&&/^[A-ZÀ-Ý«"“—–-]/.test(next)&&s.length<typical*.5)||CH_RE.test(s)&&s.length<60){paras.push(cur);cur=''}
+  if(chars<200)throw new Error('Este PDF parece ser una imagen escaneada, sin texto seleccionable. Necesitaría pasar antes por un OCR.');
+  const chapters=[];
+  for(let a=1;a<=doc.numPages;a+=10){
+    const b=Math.min(a+9,doc.numPages),its=items.filter(i=>i.pg>=a&&i.pg<=b);
+    if(its.length)chapters.push({title:a===b?'Página '+a:`Páginas ${a}–${b}`,items:its,headFirst:false});
   }
-  if(cur)paras.push(cur);
-  if(paras.join('').length<200)throw new Error('Este PDF parece ser una imagen escaneada, sin texto seleccionable. Necesitaría pasar antes por un OCR.');
-  return {title:info.Title||'',author:info.Author||'',chapters:toChapters(paras)};
+  return {title:info.Title||'',author:info.Author||'',fmt:'pdf',orig:buf,geo,chapters};
 }
-async function readDocx(buf){
-  await loadScript(LIB.mammoth);
-  const r=await mammoth.convertToHtml({arrayBuffer:buf});
-  const doc=new DOMParser().parseFromString(r.value,'text/html');
-  return {title:'',author:'',chapters:blocksToChapters(htmlToBlocks(doc))};
+async function rebuildPdf(){
+  await loadScript(LIB.pdflib);
+  const {PDFDocument,StandardFonts,rgb}=PDFLib;
+  const pdf=await PDFDocument.load(book.orig.slice(0),{ignoreEncryption:true});
+  const font=await pdf.embedFont(StandardFonts.TimesRoman),cs=new Set(font.getCharacterSet());
+  const pages=pdf.getPages(),om=outMap(),jobs=[];
+  book.geo.forEach((g,id)=>{
+    const o=om[id];if(!o)return;
+    const txt=[...plain(o).replace(/\u00a0/g,' ').replace(/[\u2010\u2011]/g,'-')].filter(ch=>ch===' '||cs.has(ch.codePointAt(0))).join('').replace(/\s+/g,' ').trim();
+    if(!txt)return;
+    const center=!!g.one&&Math.abs((g.one[0]+g.one[1])/2-g.pw/2)<0.03*g.pw,wide=g.one&&(center||g.x1>0.6*g.pw),ex0=center?36:g.x0,ex1=wide?g.pw-36:g.x1;
+    const width=Math.max(g.x1-g.x0,ex1-ex0),wrap=sz=>{
+      const out=[];let line='';
+      for(const w of txt.split(' ')){
+        const t=line?line+' '+w:w;
+        if(line&&font.widthOfTextAtSize(t,sz)>width){out.push(line);line=w}else line=t;
+      }
+      if(line)out.push(line);return out;
+    };
+    const boxH=g.top-g.bottom,min=Math.max(5,g.size*0.6);
+    let size=g.size,lines,lh;
+    for(;;){
+      lines=wrap(size);lh=g.lines>1?g.lh*(size/g.size):size*1.2;
+      if(lines.length*lh<=boxH+0.4*lh||size<=min)break;
+      size-=0.4;
+    }
+    jobs.push({g,lines,lh,size,center,ex0,ex1,width,need:Math.max(boxH,lines.length*lh)});
+  });
+  for(const j of jobs){
+    const pg=pages[j.g.p];if(!pg)continue;
+    let x0=Math.min(j.g.x0,j.ex0),x1=Math.max(j.g.x1,j.ex1);
+    if(!(j.lines.length>1||j.center)){x0=j.g.x0;x1=j.g.x1}
+    pg.drawRectangle({x:x0-1.5,y:j.g.top-j.need-1.5,width:x1-x0+3,height:j.need+3,color:rgb(1,1,1),borderWidth:0});
+  }
+  for(const j of jobs){
+    const pg=pages[j.g.p];if(!pg)continue;
+    j.lines.forEach((l,i)=>{
+      const w=font.widthOfTextAtSize(l,j.size);
+      pg.drawText(l,{x:j.center?j.g.pw/2-w/2:j.g.x0,y:j.g.top-j.size*0.8-i*j.lh,size:j.size,font,color:rgb(0.05,0.05,0.05)});
+    });
+  }
+  return new Blob([await pdf.save()],{type:'application/pdf'});
+}
+
+/* --- TXT --- */
+function readTxt(buf,fmt){
+  const items=textToParas(decodeText(buf)).map((t,i)=>({t:escT(t),id:i}));
+  return {title:'',author:'',fmt,orig:null,chapters:toChapters(items)};
 }
 async function readFile(file){
   const ext=(file.name.split('.').pop()||'').toLowerCase();
@@ -442,27 +704,37 @@ async function readFile(file){
   if(ext==='epub')r=await readEpub(buf);
   else if(ext==='pdf')r=await readPdf(buf);
   else if(ext==='docx')r=await readDocx(buf);
-  else if(['html','htm','xhtml'].includes(ext)){const doc=new DOMParser().parseFromString(decodeText(buf),'text/html');r={title:doc.title,author:'',chapters:blocksToChapters(htmlToBlocks(doc))}}
-  else if(['txt','md',''].includes(ext)||file.type.startsWith('text/'))r={title:'',author:'',chapters:toChapters(textToParas(decodeText(buf)))};
+  else if(['html','htm','xhtml'].includes(ext))r=await readHtml(buf);
+  else if(['txt','md',''].includes(ext)||file.type.startsWith('text/'))r=readTxt(buf,ext==='md'?'md':'txt');
   else throw new Error('Formato no reconocido. Prueba con EPUB, PDF, DOCX, TXT o HTML.');
   if(!r.chapters.length)throw new Error('No encontré texto en este archivo.');
   r.title=r.title||file.name.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ');
   return r;
 }
 function makeBook(r){
+  const split=r.fmt==='txt'||r.fmt==='md';
   const chapters=r.chapters.map(c=>{
     const chunks=[];let cur=null,len=0;
-    for(const p0 of c.paras){
-      const pieces=p0.length>CHUNK?p0.match(new RegExp('[\\s\\S]{1,'+CHUNK+'}(?=\\s|$)','g'))||[p0]:[p0];
+    for(const it of c.items){
+      const pieces=split&&it.t.length>CHUNK?it.t.match(new RegExp('[\\s\\S]{1,'+CHUNK+'}(?=\\s|$)','g'))||[it.t]:[it.t];
       for(const p of pieces){
-        if(!cur||len+p.length>CHUNK){cur={src:[],out:null};chunks.push(cur);len=0}
-        cur.src.push(p.trim());len+=p.length;
+        if(!cur||len+p.length>CHUNK){cur={src:[],ids:[],out:null};chunks.push(cur);len=0}
+        cur.src.push(p.trim());cur.ids.push(it.id);len+=p.length;
       }
     }
-    return {title:c.title,sel:true,chunks};
+    return {title:c.title,sel:true,headFirst:!!c.headFirst,chunks};
   }).filter(c=>c.chunks.length);
-  const sampleText=chapters.slice(0,6).flatMap(c=>c.chunks.flatMap(k=>k.src)).join(' ');
-  return {title:r.title,author:r.author||'',lang:detectLang(sampleText),chapters,sample:false};
+  const sampleText=plain(chapters.slice(0,6).flatMap(c=>c.chunks.flatMap(k=>k.src)).join(' '));
+  return {title:r.title,author:r.author||'',fmt:r.fmt,orig:r.orig,geo:r.geo||null,lang:detectLang(sampleText),chapters,sample:false};
+}
+function outMap(){
+  const m=[];
+  for(const c of book.chapters)for(const k of c.chunks){
+    if(!k.out||!k.ids)continue;
+    const ps=paras(k.out);
+    k.ids.forEach((id,i)=>{m[id]=ps[i]!==undefined?(i===k.ids.length-1&&ps.length>k.ids.length?ps.slice(i).join(' '):ps[i]):null});
+  }
+  return m;
 }
 
 /* ---------- guardado local ---------- */
@@ -473,10 +745,10 @@ function idb(){
 async function dbSet(k,v){try{const d=await idb();d.transaction('kv','readwrite').objectStore('kv').put(v,k)}catch(e){}}
 async function dbGet(k){try{const d=await idb();return await new Promise(ok=>{const q=d.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>ok(null)})}catch(e){return null}}
 let saveT;
-const persist=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{if(book&&!book.sample)dbSet('book',{book,cur})},600)};
+const persist=()=>{clearTimeout(saveT);saveT=setTimeout(()=>{if(book&&!book.sample)dbSet('book',{book:{...book,orig:null},cur})},600)};
 
 /* ---------- ejemplo inicial ---------- */
-const SAMPLE={title:'Pride and Prejudice',author:'Jane Austen',lang:'en',sample:true,chapters:[
+const SAMPLE={title:'Pride and Prejudice',author:'Jane Austen',lang:'en',fmt:'txt',sample:true,chapters:[
  {title:'Chapter 1',sel:true,chunks:[
   {src:['It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.','However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one or other of their daughters.','“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”','Mr. Bennet replied that he had not.','“But it is,” returned she; “for Mrs. Long has just been here, and she told me all about it.”'],
    out:'Es una verdad universalmente reconocida que un hombre soltero en posesión de una buena fortuna necesita una esposa.\n\nPor poco que se conozcan los sentimientos o las opiniones de un hombre así cuando llega por primera vez a un vecindario, esta verdad está tan arraigada en la mente de las familias de los alrededores que se le considera propiedad legítima de alguna de sus hijas.\n\n—Mi querido señor Bennet —le dijo un día su esposa—, ¿has oído que por fin se ha alquilado Netherfield Park?\n\nEl señor Bennet respondió que no.\n\n—Pues así es —replicó ella—, porque la señora Long acaba de estar aquí y me lo ha contado todo.'},
@@ -490,7 +762,8 @@ let book=null,cur=0,running=false,ctrls=new Set(),busy=new Set();
 function counts(chs){let t=0,d=0;for(const c of chs)for(const k of c.chunks){t++;if(k.out)d++}return {t,d}}
 function renderMeta(){
   if(!book){$('#meta').innerHTML='';return}
-  const w=book.chapters.reduce((n,c)=>n+c.chunks.reduce((m,k)=>m+words(k.src.join(' ')),0),0);
+  $('#dlOrig').textContent=`Con el formato original (${FMT_LABEL[book.fmt||'txt']})`;$('#fmtNote').textContent=FMT_NOTE[book.fmt||'txt'];
+  const w=book.chapters.reduce((n,c)=>n+c.chunks.reduce((m,k)=>m+words(plain(k.src.join(' '))),0),0);
   const det=set.from==='auto'?' (detectado)':'';
   $('#meta').innerHTML=`<div class="t">${esc(book.title)}</div>${book.author?`<div class="a">${esc(book.author)}</div>`:''}
   <div class="stats"><div><b>${book.chapters.length}</b><span>capítulos</span></div><div><b>${w>=1000?(w/1000).toFixed(w>=10000?0:1)+' mil':w}</b><span>palabras</span></div><div><b>${srcLang().toUpperCase()}</b><span>${esc(LANG[srcLang()])}${det}</span></div></div>
@@ -514,8 +787,8 @@ function renderReader(){
   const c=book.chapters[cur];
   const rows=c.chunks.map((k,j)=>{
     const id=cur+'-'+j,isBusy=busy.has(id);
-    const src=k.src.map(p=>`<p>${esc(p)}</p>`).join('');
-    const dst=k.out?`<div class="dst${isBusy?' busy':''}" contenteditable="true" spellcheck="true" data-j="${j}" lang="es">${paras(k.out).map(p=>`<p>${esc(p)}</p>`).join('')}<div class="tools" contenteditable="false"><button type="button" data-redo="${j}">Retraducir</button></div></div>`
+    const src=k.src.map(p=>`<p>${esc(plain(p))}</p>`).join('');
+    const dst=k.out?`<div class="dst${isBusy?' busy':''}" contenteditable="true" spellcheck="true" data-j="${j}" lang="es">${paras(k.out).map(p=>`<p>${esc(plain(p))}</p>`).join('')}<div class="tools" contenteditable="false"><button type="button" data-redo="${j}">Retraducir</button></div></div>`
       :`<div class="dst wait${isBusy?' busy':''}" data-j="${j}">${isBusy?'Traduciendo…':(k.err?`<span style="color:var(--coral)">${esc(k.err)}</span>`:'Pendiente de traducir')}${isBusy?'':`<button type="button" class="btn small ghost" data-one="${j}">Traducir este fragmento</button>`}</div>`;
     return `<div class="chunk"><div class="src" lang="${srcLang()}">${src}</div>${dst}</div>`}).join('');
   $('#book').innerHTML=`<div class="bhead"><h2>${esc(c.title)}</h2><div class="nav"><button type="button" id="prev" aria-label="Capítulo anterior" ${cur?'':'disabled'}>‹</button><button type="button" id="next" aria-label="Capítulo siguiente" ${cur<book.chapters.length-1?'':'disabled'}>›</button></div></div>
@@ -543,7 +816,7 @@ $('#book').addEventListener('input',e=>{
   const d=e.target.closest('.dst[contenteditable=true]');if(!d)return;
   const ps=[...d.querySelectorAll('p')].map(p=>p.textContent.trim()).filter(Boolean);
   const txt=ps.length?ps.join('\n\n'):d.innerText.replace(/Retraducir\s*$/,'').trim();
-  book.chapters[cur].chunks[+d.dataset.j].out=txt;persist();
+  {const kk=book.chapters[cur].chunks[+d.dataset.j];kk.out=txt.split(/\n\s*\n/).map(escT).join('\n\n');kk.edited=true}persist();
 });
 document.addEventListener('keydown',e=>{
   if(e.target.closest('input,textarea,select,[contenteditable=true]')||!book)return;
@@ -566,32 +839,42 @@ async function openFile(f){
   status('Leyendo «'+f.name+'»…');
   try{
     const r=await readFile(f);
-    book=makeBook(r);cur=0;
+    book=makeBook(r);cur=0;dbSet('orig',book.orig||null);
     renderAll();persist();
     status(`Libro cargado: ${book.chapters.length} capítulos. Marca los que quieras y pulsa «Traducir».`);
   }catch(err){console.error(err);status(err.message||'No pude leer el archivo.',true)}
 }
 
 /* ---------- traducción con Claude ---------- */
-function buildPrompt(c,k){
+function buildPrompt(c,src){
   const lang=LANG[srcLang()];
   const variant=set.variant==='es'?'español de España (usa vosotros cuando corresponda)':'español neutro de Latinoamérica (usa ustedes, evita localismos de España)';
   const style={fiel:'Traducción fiel y precisa: respeta la estructura y el sentido de cada frase, sin añadir ni omitir nada.',literario:'Traducción literaria: prosa natural, fluida y elegante, como en una edición publicada, respetando el tono, el registro y la voz del autor. No añadas ni omitas contenido.',sencillo:'Traducción clara y fácil de leer, con frases sencillas, conservando todo el sentido. No omitas contenido.'}[set.style];
   const gl=set.gloss.split('\n').map(s=>s.trim()).filter(Boolean);
-  return `Eres un traductor profesional de libros. Traduce del ${lang} al ${variant} el fragmento que va entre <texto> y </texto>.
+  const tags=src.some(t=>TAGRE.test(t));
+  return `Eres un traductor profesional de libros. Traduce del ${lang} al ${variant} los párrafos numerados que van entre <texto> y </texto>.
 
 Instrucciones:
 - ${style}
-- Devuelve SOLO la traducción: sin comentarios, sin notas, sin títulos añadidos y sin las etiquetas <texto>.
-- Mantén exactamente ${k.src.length} párrafo${k.src.length>1?'s':''}, en el mismo orden, separados por una línea en blanco.
-- Usa la ortotipografía española: signos de apertura ¿ ¡, y raya (—) para los diálogos cuando el original use comillas de diálogo.
+- Devuelve SOLO la traducción: cada párrafo traducido empieza con su mismo número entre corchetes, como [1], [2]… Sin comentarios, sin notas y sin las etiquetas <texto>.
+- Hay ${src.length} párrafo${src.length>1?'s':''}: devuelve exactamente ${src.length}, en el mismo orden, sin unir ni dividir ninguno.
+${tags?'- Algunos párrafos contienen etiquetas de formato como <i1>…</i1>, <b2>…</b2>, <a3>…</a3>, <r1>…</r1> o <x4/>. Cópialas tal cual (mismo nombre y número) alrededor de las palabras equivalentes ya traducidas. Cada etiqueta debe aparecer exactamente una vez; las etiquetas autocerradas como <x4/> van en el mismo punto relativo. No traduzcas ni inventes etiquetas.\n':''}- Usa la ortotipografía española: signos de apertura ¿ ¡, y raya (—) para los diálogos cuando el original use comillas de diálogo.
 - Conserva los nombres propios en su forma original salvo que tengan una traducción establecida.
 ${gl.length?'- Glosario obligatorio (original = traducción):\n'+gl.map(g=>'  '+g).join('\n')+'\n':''}
 Contexto: libro «${book.title}»${book.author?' de '+book.author:''}, ${c.title}.
 
 <texto>
-${k.src.join('\n\n')}
+${src.map((t,i)=>`[${i+1}] ${t}`).join('\n\n')}
 </texto>`;
+}
+function parseNumbered(text,n){
+  const out=new Array(n).fill(null),re=/(?:^|\n)[ \t]*\[(\d+)\][ \t]*/g,pts=[];let m;
+  while((m=re.exec(text)))pts.push({n:+m[1],start:m.index+m[0].length,mi:m.index});
+  pts.forEach((p,i)=>{
+    const v=text.slice(p.start,i+1<pts.length?pts[i+1].mi:text.length).trim().replace(/\s*\n\s*/g,' ');
+    if(p.n>=1&&p.n<=n&&v&&out[p.n-1]===null)out[p.n-1]=v;
+  });
+  return out;
 }
 function cleanOut(t){
   return t.replace(/^\s*<texto>\s*/i,'').replace(/\s*<\/texto>\s*$/i,'').replace(/\r/g,'').trim();
@@ -683,24 +966,31 @@ async function complete(system,user,signal){
   if(t0){const dt=performance.now()-t0,n=usage||chunks;SP.tok+=n;SP.ms+=dt;if(dt>300)SP.last=n/(dt/1000);SP.live=0;tick(true)}
   return text;
 }
+const SYS='Eres un traductor profesional de libros al español. Respondes únicamente con la traducción.';
+async function ask(c,src,signal){
+  const txt=cleanOut(await complete(SYS,buildPrompt(c,src),signal)).replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/^[\s\S]*?<\/think>/i,'').trim();
+  const r=parseNumbered(txt,src.length);
+  if(src.length===1&&r[0]===null&&txt)r[0]=txt.replace(/^\[\d+\]\s*/,'').replace(/\s*\n\s*/g,' ');
+  return r;
+}
 async function doChunk(ci,j){
   if(!set.models[set.prov])throw Object.assign(new Error('Elige un modelo en «Modelo de IA» y pulsa «Buscar modelos».'),{code:'nomodel'});
   const c=book.chapters[ci],k=c.chunks[j],id=ci+'-'+j;
   busy.add(id);k.err=null;if(ci===cur)renderReader();
   const ctl=new AbortController();ctrls.add(ctl);
   try{
-    for(let attempt=0;;attempt++){
-      try{
-        let out=cleanOut(await complete('Eres un traductor profesional de libros al español. Respondes únicamente con la traducción.',buildPrompt(c,k),ctl.signal));
-        out=out.replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/^[\s\S]*?<\/think>/i,'').trim();
-        if(!out)throw Object.assign(new Error('Respuesta vacía'),{code:'empty'});
-        k.out=out;return;
-      }catch(e){
-        if(ctl.signal.aborted)throw Object.assign(new Error('Pausado'),{code:'aborted'});
-        if(e.code==='empty'&&attempt<1){await sleep(1500);continue}
-        throw e;
-      }
+    let res=await ask(c,k.src,ctl.signal);
+    for(let i=0;i<res.length;i++){
+      if(res[i]!==null)continue;
+      if(ctl.signal.aborted)throw Object.assign(new Error('Pausado'),{code:'aborted'});
+      const one=await ask(c,[k.src[i]],ctl.signal);
+      if(one[0]===null)throw Object.assign(new Error('El modelo no devolvió el párrafo '+(i+1)+' de este fragmento. Prueba otro modelo o pulsa «Traducir este fragmento».'),{code:'partial'});
+      res[i]=one[0];
     }
+    k.out=res.join('\n\n');k.edited=false;
+  }catch(e){
+    if(ctl.signal.aborted)throw Object.assign(new Error('Pausado'),{code:'aborted'});
+    throw e;
   }finally{busy.delete(id);ctrls.delete(ctl);persist();if(ci===cur)renderReader();renderList();renderProgress()}
 }
 function friendly(e){
@@ -743,7 +1033,11 @@ $('#go').onclick=()=>{running?stop():run()};
 /* ---------- descargas ---------- */
 const xesc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
 function outChapters(){
-  return book.chapters.map(c=>({title:c.title,paras:c.chunks.flatMap(k=>k.out?paras(k.out):k.src)}));
+  return book.chapters.map(c=>{
+    let ps=c.chunks.flatMap(k=>k.out?paras(k.out):k.src).map(plain),title=c.title;
+    if(c.headFirst&&ps.length>1){title=ps[0].slice(0,120);ps=ps.slice(1)}
+    return {title,paras:ps};
+  });
 }
 const outName=ext=>`${book.title.replace(/[\\/:*?"<>|]+/g,'').slice(0,90)} (español).${ext}`;
 async function makeEpub(){
@@ -821,9 +1115,16 @@ document.querySelector('.dl').addEventListener('click',async e=>{
   }
   try{
     status('Preparando el archivo…');
-    const data=f==='epub'?await makeEpub():f==='docx'?await makeDocx():f==='pdf'?await makePdf():f==='txt'?makeTxt():makeHtml();
-    saveBlob(outName(f),data);
-    status('Archivo creado: '+outName(f)+' (mira tu carpeta de Descargas).');
+    let ext=f,data;
+    if(f==='orig'){
+      ext=book.fmt==='md'?'md':book.fmt||'txt';
+      const need=['epub','docx','pdf','html'].includes(ext);
+      if(need&&!book.orig){toast('No tengo el archivo original guardado: lo reconstruyo desde cero.');ext=f='epub'}
+      else data=ext==='epub'?await rebuildEpub():ext==='docx'?await rebuildDocx():ext==='pdf'?await rebuildPdf():ext==='html'?await rebuildHtml():makeTxt();
+    }
+    if(!data)data=ext==='epub'?await makeEpub():ext==='docx'?await makeDocx():ext==='pdf'?await makePdf():ext==='txt'?makeTxt():makeHtml();
+    saveBlob(outName(ext),data);
+    status('Archivo creado: '+outName(ext)+' (mira tu carpeta de Descargas).');
   }catch(err){
     console.error(err);status('No se pudo descargar: '+(err?.message||err),true);
   }
@@ -839,7 +1140,7 @@ paintSet();paintTps();
 if(!set.models[set.prov])setTimeout(scan,300);
 (async()=>{
   const saved=await dbGet('book');
-  if(saved?.book?.chapters?.length){book=saved.book;cur=Math.min(saved.cur||0,book.chapters.length-1);renderAll();const {t,d}=counts(book.chapters);status(`Recuperado «${book.title}» donde lo dejaste (${d} de ${t} fragmentos traducidos).`)}
+  if(saved?.book?.chapters?.length){book=saved.book;if(book.fmt&&book.fmt!=='txt'&&book.fmt!=='md')book.orig=await dbGet('orig');cur=Math.min(saved.cur||0,book.chapters.length-1);renderAll();const {t,d}=counts(book.chapters);status(`Recuperado «${book.title}» donde lo dejaste (${d} de ${t} fragmentos traducidos).`)}
   else{book=JSON.parse(JSON.stringify(SAMPLE));renderAll()}
 })();
 }

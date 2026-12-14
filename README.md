@@ -3,7 +3,9 @@
 Traduce libros completos al español (inglés → español y francés → español) usando un modelo de IA **local** (LM Studio, Unsloth u otro servidor compatible con la API de OpenAI, como Ollama), donde el libro no sale de tu ordenador. Opcionalmente puedes usar **Claude, OpenAI o Gemini** con tu clave API (el texto se envía a ese proveedor y se factura según su tarifa).
 
 - Formatos de entrada: EPUB, PDF (con texto), DOCX, TXT, HTML y MD.
-- Formatos de salida: EPUB, Word (DOCX), PDF, TXT y HTML.
+- Formatos de salida: **el mismo formato del original, conservando la maquetación** (imágenes, gráficos, estilos, tablas, párrafos, cursivas, enlaces), o reconstruido como EPUB, Word, PDF, TXT o HTML.
+  - EPUB, DOCX y HTML: se edita el propio archivo, solo cambia el texto.
+  - PDF: el texto traducido se coloca sobre cada párrafo y se conservan imágenes y gráficos. El texto original sigue debajo del blanco (se puede seleccionar), y el texto dentro de imágenes no se traduce. Sobre fondos de color puede verse el rectángulo blanco.
 - Vista del original y la traducción lado a lado, con edición, capítulos a elegir, glosario, estilo (fiel, literario, sencillo) y español de España o de Latinoamérica.
 - Contador de **tokens por segundo** en vivo y medio, para comparar modelos.
 - El avance se guarda en el navegador, así que puedes pausar y seguir.
