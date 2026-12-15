@@ -578,6 +578,24 @@ function pdfParas(its,fi){
     if(sz<1||Math.abs(t[1])>0.2*sz){dropped++;continue}
     A.push({s:i.str,x:t[4],y:t[5],w:i.width,sz,f:fi?fi(i.fontName):null});
   }
+  /* letras capitulares: una inicial grande (p. ej. 36 pt) junto a las primeras líneas de un párrafo normal. Se une a su primera línea */
+  for(let k=A.length-1;k>=0;k--){
+    const c=A[k],t=c.s.trim();
+    if(t.length>2||!/[A-ZÀ-Ý]/.test(t)||/\d/.test(t)||c.sz<18)continue;
+    let first=null;
+    for(const b of A){
+      if(b===c||b.sz>0.62*c.sz||b.x<c.x+0.3*c.sz||b.x>c.x+c.w+1.6*c.sz)continue;
+      if(b.y<c.y-0.15*c.sz||b.y>c.y+0.85*c.sz)continue;
+      if(!first||b.y>first.y+0.3*b.sz||(Math.abs(b.y-first.y)<=0.3*b.sz&&b.x<first.x))first=b;
+    }
+    if(!first)continue;
+    const tok=first.s.trim().split(/\s+/)[0]||'',lc=/^[a-zà-ÿ]/.test(tok);
+    const WORD=/^(am|was|had|have|will|would|can|could|think|know|do|did|see|look|like|want|need|love|few|lot|good|new|great|man|little|long|bit|very|single|large|small|simple|number|set|key|tool|day|year|time|world|book|friend|way)$/i;
+    const glue=(t==='I'||t==='A')?!WORD.test(tok)&&lc:lc;
+    first.dc={x:c.x,y:c.y,sz:c.sz,w:c.w,s:t};
+    first.s=t+(glue?'':' ')+first.s.replace(/^\s+/,'');
+    A.splice(k,1);
+  }
   A.sort((a,b)=>b.y-a.y||a.x-b.x);
   const lines=[];
   for(const a of A){
@@ -590,10 +608,11 @@ function pdfParas(its,fi){
     let cur=null;
     for(const a of L.it){
       const nl=a.s.trim().length,f=a.f||{},fb=f.b?nl:0,fit=f.i?nl:0,fs=f.s?nl:0,fm=f.m?nl:0;
-      if(cur&&a.x-cur.x1<=2.2*L.sz){
+      const small=cur?(a.sz<cur.sz?a.s.trim().length:cur.sz<a.sz?cur.n:0):0,ratio=cur?Math.max(a.sz,cur.sz)/Math.min(a.sz,cur.sz):1;
+      if(cur&&a.x-cur.x1<=2.2*Math.min(L.sz,cur.sz)&&(ratio<1.45||small<=3)){
         const gap=a.x-cur.x1;cur.n+=nl;cur.bc+=fb;cur.ic+=fit;cur.sc+=fs;cur.mc+=fm;
-        cur.text+=(gap>0.12*L.sz&&!/\s$/.test(cur.text)&&!/^\s/.test(a.s)?' ':'')+a.s;cur.x1=Math.max(cur.x1,a.x+a.w);
-      }else{cur={x0:a.x,x1:a.x+a.w,y:L.y,sz:L.sz,text:a.s,n:nl,bc:fb,ic:fit,sc:fs,mc:fm};segs.push(cur)}
+        cur.text+=(gap>0.12*cur.sz&&!/\s$/.test(cur.text)&&!/^\s/.test(a.s)?' ':'')+a.s;cur.x1=Math.max(cur.x1,a.x+a.w);
+      }else{cur={x0:a.x,x1:a.x+a.w,y:a.y,sz:a.sz,text:a.s,n:nl,bc:fb,ic:fit,sc:fs,mc:fm,dc:a.dc||null};segs.push(cur)}
     }
   }
   segs.forEach(s=>s.text=s.text.replace(/\s+/g,' ').trim());
@@ -618,8 +637,8 @@ function pdfParas(its,fi){
     if(best){
       const P=best;
       P.text=/[A-Za-zÀ-ÿ]-$/.test(P.text)&&/^[a-zà-ÿ]/.test(g.text)?P.text.slice(0,-1)+g.text:P.text+' '+g.text;
-      P.n+=g.n;P.bc+=g.bc;P.ic+=g.ic;P.sc+=g.sc;P.mc+=g.mc;P.lc.push([g.x0,g.x1]);P.lines++;P.lastY=g.y;P.lastX0=g.x0;P.left=Math.min(P.left,g.x0);P.x1=Math.max(P.x1,g.x1);P.maxW=Math.max(P.maxW,g.x1-g.x0);P.lastW=g.x1-g.x0;P.lastText=g.text;P.bottom=g.y-0.22*g.sz;P.szs.push(g.sz);
-    }else open.push({left:g.x0,x1:g.x1,top:g.y+0.78*g.sz,bottom:g.y-0.22*g.sz,sz:g.sz,szs:[g.sz],lines:1,firstY:g.y,lastY:g.y,text:g.text,maxW:g.x1-g.x0,lastW:g.x1-g.x0,lastText:g.text,bold:gb,single:{x0:g.x0,x1:g.x1},firstX0:g.x0,lastX0:g.x0,cx:gcx,n:g.n,bc:g.bc,ic:g.ic,sc:g.sc,mc:g.mc,lc:[[g.x0,g.x1]]});
+      P.n+=g.n;P.bc+=g.bc;P.ic+=g.ic;P.sc+=g.sc;P.mc+=g.mc;P.lc.push([g.x0,g.x1]);P.lines++;P.lastY=g.y;P.lastX0=g.x0;P.left=Math.min(P.left,g.x0);P.x1=Math.max(P.x1,g.x1);P.maxW=Math.max(P.maxW,g.x1-g.x0);P.lastW=g.x1-g.x0;P.lastText=g.text;P.bottom=g.y-0.22*g.sz;P.szs.push(g.sz);P.ys.push(g.y);
+    }else open.push({left:g.x0,x1:g.x1,top:g.y+0.78*g.sz,bottom:g.y-0.22*g.sz,sz:g.sz,szs:[g.sz],lines:1,firstY:g.y,lastY:g.y,text:g.text,maxW:g.x1-g.x0,lastW:g.x1-g.x0,lastText:g.text,bold:gb,single:{x0:g.x0,x1:g.x1},firstX0:g.x0,lastX0:g.x0,cx:gcx,n:g.n,bc:g.bc,ic:g.ic,sc:g.sc,mc:g.mc,lc:[[g.x0,g.x1]],ys:[g.y],dc:g.dc||null});
   }
   done.push(...open);
   const res=done.sort((a,b)=>b.top-a.top||a.left-b.left).map(P=>{
@@ -633,7 +652,8 @@ function pdfParas(its,fi){
       b:P.n&&P.bc>0.6*P.n?1:0,i:P.n&&P.ic>0.6*P.n?1:0,s:P.n&&P.sc>0.6*P.n?1:0,m:P.n&&P.mc>0.6*P.n?1:0,
       c:centered?1:0,
       j:!centered&&P.lines>=2&&mid.every(l=>l[1]>=P.x1-0.02*colW)?1:0,
-      ind:P.lines>1&&P.firstX0-P.left>0.8*P.sz?+(P.firstX0-P.left).toFixed(2):0
+      ind:P.lines>1&&P.firstX0-P.left>0.8*P.sz?+(P.firstX0-P.left).toFixed(2):0,
+      dc:P.dc?{x:+P.dc.x.toFixed(2),y:+P.dc.y.toFixed(2),sz:+P.dc.sz.toFixed(2),w:+P.dc.w.toFixed(2),n:P.ys.filter(y=>y>=P.dc.y-1).length,off:+Math.max(0,P.firstX0-P.dc.x).toFixed(2)}:undefined
     };
   });
   res.dropped=dropped;return res;
@@ -813,6 +833,7 @@ async function rebuildPdf(){
     if(dirty.has(i))return 'box';
     try{
       const boxes=T.map(g=>[g.x0-3,g.x1+3,g.bottom-1,g.top+1]);
+      T.forEach(g=>{if(g.dc)boxes.push([g.dc.x-3,g.dc.x+g.dc.w+3,g.dc.y-4,g.dc.y+g.dc.sz])});
       const formsToo=gs.filter(g=>g.id!=null).every(tr);
       const r=stripPageText(pdf,pg,boxes,formsToo);
       return r.removed&&!r.invisible?'strip':'box';
@@ -839,10 +860,18 @@ async function rebuildPdf(){
     for(const f of figsBy.get(g.p)||[]){if(f.top<=g.bottom+0.3*g.size&&hov(f.fx0,f.fx1))limit=Math.max(limit,f.top+4)}
     const boxH0=g.top-g.bottom,free=Math.max(boxH0,g.top-limit),lh0=g.lines>1?g.lh:g.size*1.2;
     const availH=g.one?free:Math.max(boxH0,Math.min(free,boxH0+lh0));
+    let capText='',body=txt,capW=0;
+    const dc=g.dc;
+    if(dc){
+      const mm=/^[^A-Za-zÀ-ÿ]*[A-Za-zÀ-ÿ]/.exec(txt);
+      if(mm&&mm[0].length<=3){capText=mm[0];body=txt.slice(capText.length);capW=font.widthOfTextAtSize(capText,dc.sz)}
+    }
+    const dcOn=!!capText;
+    const offOf=(i,ind,sz)=>dcOn?(i<dc.n?Math.max(0,dc.x+Math.max(dc.off,capW+0.15*sz)-g.x0):0):(i===0?ind:0);
     const wrap=(sz,ind)=>{
       const out=[];let line='';
-      for(const w of txt.split(' ')){
-        const t=line?line+' '+w:w,lim=width-(out.length===0?ind:0);
+      for(const w of body.split(' ')){
+        const t=line?line+' '+w:w,lim=width-offOf(out.length,ind,sz);
         if(line&&font.widthOfTextAtSize(t,sz)>lim){out.push(line);line=w}else line=t;
       }
       if(line)out.push(line);return out;
@@ -855,7 +884,7 @@ async function rebuildPdf(){
       if(lines.length*lh<=availH+0.2*lh||size<=min)break;
       size-=0.4;
     }
-    jobs.push({g,m,font,lines,lh,size,ind,center,ex0,ex1,width,need:Math.min(Math.max(boxH0,lines.length*lh),Math.max(availH,boxH0))});
+    jobs.push({g,m,font,lines,lh,size,ind,center,ex0,ex1,width,capText,capW,off:i=>offOf(i,ind,size),need:Math.min(Math.max(boxH0,lines.length*lh),Math.max(availH,boxH0))});
   });
   for(const j of jobs){
     if(j.m!=='box')continue;
@@ -863,19 +892,21 @@ async function rebuildPdf(){
     let x0=j.g.x0,x1=j.g.x1;
     if(j.lines.length>1||j.center){x0=Math.min(x0,j.ex0);x1=Math.max(x1,j.ex1)}
     pg.drawRectangle({x:x0-1.5,y:j.g.top-j.need-1.5,width:x1-x0+3,height:j.need+3,color:rgb(1,1,1),borderWidth:0});
+    if(j.g.dc)pg.drawRectangle({x:j.g.dc.x-1.5,y:j.g.dc.y-0.25*j.g.dc.sz,width:j.g.dc.w+3,height:j.g.dc.sz,color:rgb(1,1,1),borderWidth:0});
   }
   for(const j of jobs){
     const pg=pages[j.g.p],g=j.g,col=g.col?rgb(g.col[0]/255,g.col[1]/255,g.col[2]/255):rgb(0.05,0.05,0.05);
+    if(j.capText)pg.drawText(j.capText,{x:g.dc.x,y:g.dc.y,size:g.dc.sz,font:j.font,color:col});
     j.lines.forEach((l,i)=>{
       const y=g.top-j.size*0.8-i*j.lh,w=j.font.widthOfTextAtSize(l,j.size),last=i===j.lines.length-1;
       if(g.j&&!last&&!j.center){
-        const x0=g.x0+(i===0?j.ind:0),avail=j.width-(i===0?j.ind:0),ws=l.split(' ');
+        const x0=g.x0+j.off(i),avail=j.width-j.off(i),ws=l.split(' ');
         if(ws.length>1){
           const sp=(avail-ws.reduce((a,t)=>a+j.font.widthOfTextAtSize(t,j.size),0))/(ws.length-1);
           if(sp>0&&sp<j.size*1.2){let x=x0;ws.forEach(t=>{pg.drawText(t,{x,y,size:j.size,font:j.font,color:col});x+=j.font.widthOfTextAtSize(t,j.size)+sp});return}
         }
       }
-      const x=j.center?g.pw/2-w/2:(g.c?(g.x0+g.x1)/2-w/2:g.x0+(i===0?j.ind:0));
+      const x=j.center?g.pw/2-w/2:(g.c?(g.x0+g.x1)/2-w/2:g.x0+j.off(i));
       pg.drawText(l,{x,y,size:j.size,font:j.font,color:col});
     });
   }
